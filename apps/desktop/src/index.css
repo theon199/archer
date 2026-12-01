@@ -3,7 +3,7 @@
   --fg: #18181b;
   --muted: #71717a;
   color-scheme: light dark;
-  font-family: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
 @media (prefers-color-scheme: dark) {
