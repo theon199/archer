@@ -1,0 +1,117 @@
+//! Persisted app settings. Plain values live in `settings.json` in a directory
+//! the caller chooses; the API key lives in the OS credential store
+//! (macOS Keychain, Windows Credential Manager, Linux Secret Service).
+
+use std::path::Path;
+use std::{fs, io};
+
+use serde::{Deserialize, Serialize};
+
+use crate::llm::Endpoint;
+
+const FILE: &str = "settings.json";
+const KEYRING_SERVICE: &str = "dev.archer.desktop";
+const KEYRING_USER: &str = "api-key";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub base_url: String,
+    pub model: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { base_url: "http://localhost:8080/v1".into(), model: String::new() }
+    }
+}
+
+impl Settings {
+    /// Missing file means first run: defaults.
+    pub fn load(dir: &Path) -> io::Result<Self> {
+        match fs::read(dir.join(FILE)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Write to a temp file then rename, so a crash never leaves half a file.
+    pub fn save(&self, dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!("{FILE}.tmp"));
+        fs::write(&tmp, serde_json::to_vec_pretty(self).map_err(io::Error::other)?)?;
+        fs::rename(tmp, dir.join(FILE))
+    }
+
+    /// Trims fields and checks the URL is http(s). Model may be empty until the
+    /// user picks one.
+    pub fn normalized(mut self) -> Result<Self, String> {
+        self.base_url = self.base_url.trim().trim_end_matches('/').to_string();
+        self.model = self.model.trim().to_string();
+        let url = reqwest::Url::parse(&self.base_url).map_err(|e| format!("Base URL is not valid: {e}"))?;
+        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
+            return Err("Base URL must start with http:// or https:// and include a host".into());
+        }
+        Ok(self)
+    }
+
+    pub fn endpoint(&self, api_key: Option<String>) -> Endpoint {
+        Endpoint { base_url: self.base_url.clone(), api_key, model: self.model.clone() }
+    }
+}
+
+fn key_entry() -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| format!("credential store unavailable: {e}"))
+}
+
+pub fn load_api_key() -> Result<Option<String>, String> {
+    match key_entry()?.get_password() {
+        Ok(k) => Ok(Some(k)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("could not read API key: {e}")),
+    }
+}
+
+/// Empty or whitespace removes the stored key.
+pub fn store_api_key(key: &str) -> Result<(), String> {
+    let entry = key_entry()?;
+    let key = key.trim();
+    let result = if key.is_empty() {
+        match entry.delete_credential() {
+            Err(keyring::Error::NoEntry) => Ok(()),
+            other => other,
+        }
+    } else {
+        entry.set_password(key)
+    };
+    result.map_err(|e| format!("could not save API key: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_file_loads_defaults_and_save_round_trips() {
+        let dir = std::env::temp_dir().join(format!("archer-config-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(Settings::load(&dir).unwrap(), Settings::default());
+
+        let s = Settings { base_url: "http://dgx:8080/v1".into(), model: "qwen".into() };
+        s.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir).unwrap(), s);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn normalized_trims_and_rejects_bad_urls() {
+        let s = Settings { base_url: "  http://dgx:8080/v1/ ".into(), model: " m ".into() }.normalized().unwrap();
+        assert_eq!((s.base_url.as_str(), s.model.as_str()), ("http://dgx:8080/v1", "m"));
+
+        for bad in ["", "dgx:8080", "ftp://dgx/v1", "http://"] {
+            let s = Settings { base_url: bad.into(), model: String::new() };
+            assert!(s.normalized().is_err(), "accepted {bad:?}");
+        }
+    }
+}
