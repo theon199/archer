@@ -5,5 +5,6 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  build: { chunkSizeWarningLimit: 1500 }, // loaded from disk, size is not a concern
   server: { port: 1420, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
 })

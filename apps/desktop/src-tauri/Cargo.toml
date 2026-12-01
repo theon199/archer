@@ -16,3 +16,5 @@ tauri-build = { version = "2", features = [] }
 archer-core = { path = "../../../crates/archer-core" }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
+tokio = { version = "1.54.1", features = ["sync"] }
+tauri-plugin-opener = "2.7.3"

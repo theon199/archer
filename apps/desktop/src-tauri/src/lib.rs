@@ -1,7 +1,12 @@
+mod chat;
+
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use archer_core::config::{self, Settings};
 use archer_core::llm::ChatClient;
+use archer_core::store::Store;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
@@ -28,7 +33,7 @@ struct ConnectionReport {
     model_found: Option<bool>,
 }
 
-fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
+pub(crate) fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().app_config_dir().map_err(|e| e.to_string())
 }
 
@@ -71,7 +76,25 @@ async fn test_connection(input: SettingsInput) -> Result<ConnectionReport, Strin
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![get_settings, save_settings, test_connection])
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let store = Store::open(&dir.join("archer.db"))?;
+            app.manage(chat::ChatState { store: Mutex::new(store), active: Mutex::new(HashMap::new()) });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_settings,
+            save_settings,
+            test_connection,
+            chat::list_conversations,
+            chat::get_messages,
+            chat::delete_conversation,
+            chat::send_message,
+            chat::generate,
+            chat::stop_generation,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running Archer");
 }
