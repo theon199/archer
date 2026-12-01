@@ -1,0 +1,18 @@
+[package]
+name = "archer-desktop"
+description = "Archer desktop app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "archer_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+archer-core = { path = "../../../crates/archer-core" }
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }

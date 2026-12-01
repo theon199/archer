@@ -1,4 +1,4 @@
-.PHONY: help setup dev dev-backend dev-frontend dev-worker test check format
+.PHONY: help setup dev dev-backend dev-frontend dev-worker test check format desktop-dev desktop-build desktop-test
 
 help:
 	@echo "Archer V1 Development Commands:"
@@ -40,3 +40,13 @@ check:
 
 format:
 	cd backend && uv run ruff check --fix --unsafe-fixes . && uv run ruff format .
+
+# Rust desktop app (Tauri v2). Python backend/frontend above remain until feature parity.
+desktop-dev:
+	cd apps/desktop && pnpm install && pnpm tauri dev
+
+desktop-build:
+	cd apps/desktop && pnpm install --frozen-lockfile && pnpm tauri build
+
+desktop-test:
+	cargo test --workspace

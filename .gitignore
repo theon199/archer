@@ -85,3 +85,7 @@ data/approved_files/*
 !data/approved_files/.gitkeep
 docs/evidence/
 docs/overnight-handoff.md
+
+# Rust
+/target/
+*.tsbuildinfo

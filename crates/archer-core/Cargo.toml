@@ -1,0 +1,8 @@
+[package]
+name = "archer-core"
+description = "Archer agent runtime: model client, sessions, tools. No UI dependencies."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
