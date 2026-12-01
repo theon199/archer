@@ -1,8 +1,9 @@
 mod chat;
+mod mcp;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use archer_core::config::{self, Settings};
 use archer_core::llm::ChatClient;
@@ -17,6 +18,7 @@ struct SettingsView {
     #[serde(flatten)]
     settings: Settings,
     has_api_key: bool,
+    has_tavily_key: bool,
     /// Every tool group, for the toggles: (id, label).
     tool_groups: &'static [(&'static str, &'static str)],
     notes_dir: PathBuf,
@@ -28,6 +30,9 @@ struct SettingsInput {
     #[serde(flatten)]
     settings: Settings,
     api_key: Option<String>,
+    /// Same convention as `api_key`.
+    #[serde(default)]
+    tavily_key: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -49,6 +54,7 @@ fn view(app: &AppHandle, settings: Settings) -> Result<SettingsView, String> {
     Ok(SettingsView {
         settings,
         has_api_key: config::load_api_key()?.is_some(),
+        has_tavily_key: config::load_tavily_key()?.is_some(),
         tool_groups: GROUPS,
         notes_dir: notes_dir(app)?,
     })
@@ -66,7 +72,11 @@ fn save_settings(app: AppHandle, input: SettingsInput) -> Result<SettingsView, S
     if let Some(key) = &input.api_key {
         config::store_api_key(key)?;
     }
+    if let Some(key) = &input.tavily_key {
+        config::store_tavily_key(key)?;
+    }
     settings.save(&config_dir(&app)?).map_err(|e| format!("could not save settings: {e}"))?;
+    mcp::apply(&app, settings.enabled_tools.iter().any(|t| t == "mcp"), &settings.mcp_servers);
     view(&app, settings)
 }
 
@@ -92,7 +102,12 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let store = Store::open(&dir.join("archer.db"))?;
-            app.manage(chat::ChatState { store: Mutex::new(store), active: Mutex::new(HashMap::new()) });
+            app.manage(chat::ChatState { store: Arc::new(Mutex::new(store)), active: Mutex::new(HashMap::new()) });
+            app.manage(mcp::McpState::default());
+            // A broken settings file shouldn't stop the app; Settings will show the error.
+            if let Ok(settings) = Settings::load(&config_dir(app.handle())?) {
+                mcp::apply(app.handle(), settings.enabled_tools.iter().any(|t| t == "mcp"), &settings.mcp_servers);
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -105,6 +120,12 @@ pub fn run() {
             chat::send_message,
             chat::generate,
             chat::stop_generation,
+            chat::list_memories,
+            chat::add_memory,
+            chat::update_memory,
+            chat::delete_memory,
+            chat::journal,
+            mcp::mcp_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Archer");

@@ -2,7 +2,11 @@ import { invoke } from '@tauri-apps/api/core'
 import { useCallback, useEffect, useState } from 'react'
 import * as api from './api.ts'
 import Chat from './Chat.tsx'
+import Journal from './Journal.tsx'
+import Memory from './Memory.tsx'
 import Settings, { type SettingsView } from './Settings.tsx'
+
+type PanelName = 'settings' | 'memory' | 'journal'
 
 export default function App() {
   const [settings, setSettings] = useState<SettingsView | null>(null)
@@ -11,18 +15,20 @@ export default function App() {
   // own conversation keeps streaming while `activeId` updates for the sidebar.
   const [view, setView] = useState<{ key: number; id: number | null }>({ key: 0, id: null })
   const [activeId, setActiveId] = useState<number | null>(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [panel, setPanel] = useState<PanelName | null>(null)
+  const [pendingMemories, setPendingMemories] = useState(0)
   const [error, setError] = useState<string | null>(null)
 
   const refresh = useCallback(() => {
     api.listConversations().then(setConversations, (e) => setError(String(e)))
+    api.listMemories().then((m) => setPendingMemories(m.filter((x) => x.status === 'pending').length), () => {})
   }, [])
 
   useEffect(() => {
     invoke<SettingsView>('get_settings').then(
       (s) => {
         setSettings(s)
-        if (!s.model) setSettingsOpen(true)
+        if (!s.model) setPanel('settings')
       },
       (e) => setError(String(e)),
     )
@@ -42,7 +48,7 @@ export default function App() {
         open(null)
       } else if (e.key === ',') {
         e.preventDefault()
-        setSettingsOpen(true)
+        setPanel('settings')
       }
     }
     window.addEventListener('keydown', onKey)
@@ -59,7 +65,7 @@ export default function App() {
     }
   }
 
-  const closeSettings = useCallback(() => setSettingsOpen(false), [])
+  const closePanel = useCallback(() => setPanel(null), [])
 
   return (
     <div className="app">
@@ -81,9 +87,22 @@ export default function App() {
             />
           ))}
         </nav>
-        <button className="btn ghost settings-btn" onClick={() => setSettingsOpen(true)} disabled={!settings}>
-          <GearIcon /> Settings
-        </button>
+        <div className="sidebar-foot">
+          <button className="btn ghost nav-btn" onClick={() => setPanel('memory')}>
+            Memory
+            {pendingMemories > 0 && (
+              <span className="badge" aria-label={`${pendingMemories} suggested`}>
+                {pendingMemories}
+              </span>
+            )}
+          </button>
+          <button className="btn ghost nav-btn" onClick={() => setPanel('journal')}>
+            Journal
+          </button>
+          <button className="btn ghost nav-btn" onClick={() => setPanel('settings')} disabled={!settings}>
+            <GearIcon /> Settings
+          </button>
+        </div>
       </aside>
 
       <main className="main">
@@ -102,14 +121,24 @@ export default function App() {
         )}
       </main>
 
-      {settingsOpen && settings && (
+      {panel === 'settings' && settings && (
         <Settings
           initial={settings}
           onSaved={(s) => {
             setSettings(s)
-            setSettingsOpen(false)
+            setPanel(null)
           }}
-          onClose={closeSettings}
+          onClose={closePanel}
+        />
+      )}
+      {panel === 'memory' && <Memory onClose={closePanel} onChange={refresh} />}
+      {panel === 'journal' && (
+        <Journal
+          onClose={closePanel}
+          onOpen={(id) => {
+            setPanel(null)
+            open(id)
+          }}
         />
       )}
     </div>

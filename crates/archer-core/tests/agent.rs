@@ -62,7 +62,9 @@ async fn fixture(name: &str) -> Fixture {
         enabled: vec!["files".into(), "notes".into()],
         approved_folders: vec![dir.join("docs")],
         notes_dir: dir.join("notes"),
-    });
+        tavily_key: None,
+        memory_store: None,
+    }, vec![]);
     Fixture { _server: server, client, registry, dir }
 }
 
@@ -89,7 +91,10 @@ async fn reads_file_saves_note_and_answers() {
 #[tokio::test]
 async fn disabled_tool_is_reported_to_the_model_not_run() {
     let mut f = fixture("disabled").await;
-    f.registry = Registry::new(&ToolConfig { enabled: vec![], approved_folders: vec![], notes_dir: f.dir.join("notes") });
+    f.registry = Registry::new(
+        &ToolConfig { enabled: vec![], approved_folders: vec![], notes_dir: f.dir.join("notes"), tavily_key: None, memory_store: None },
+        vec![],
+    );
     let mut results = vec![];
     run_agent(&f.client, &f.registry, vec![Message::user("hi")], pending(), |e| {
         if let AgentEvent::ToolResult { output, is_error, .. } = e {

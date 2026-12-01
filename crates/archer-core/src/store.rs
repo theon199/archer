@@ -78,7 +78,40 @@ const MIGRATIONS: &[&str] = &[
      DROP TABLE messages;
      ALTER TABLE messages_new RENAME TO messages;
      CREATE INDEX messages_by_conversation ON messages(conversation_id, id);",
+    // 3: long-term memory. `pending` = suggested by the model, unused until approved.
+    "CREATE TABLE memories (
+         id INTEGER PRIMARY KEY,
+         content TEXT NOT NULL,
+         status TEXT NOT NULL CHECK (status IN ('pending', 'active')),
+         created_at INTEGER NOT NULL
+     );",
 ];
+
+#[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryStatus {
+    Pending,
+    Active,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Memory {
+    pub id: i64,
+    pub content: String,
+    pub status: MemoryStatus,
+    pub created_at: i64,
+}
+
+/// One tool call the assistant made, with its result, for the action journal.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct JournalEntry {
+    pub conversation_id: i64,
+    pub conversation_title: String,
+    pub created_at: i64,
+    pub call: ToolCall,
+    /// `None` if the turn ended before the tool answered.
+    pub result: Option<String>,
+}
 
 pub struct Store {
     db: Connection,
@@ -192,6 +225,80 @@ impl Store {
     }
 }
 
+impl Store {
+    pub fn memories(&self) -> Result<Vec<Memory>> {
+        let mut q = self.db.prepare("SELECT id, content, status, created_at FROM memories ORDER BY status DESC, id DESC")?;
+        q.query_map([], |r| {
+            let status = if r.get::<_, String>(2)? == "active" { MemoryStatus::Active } else { MemoryStatus::Pending };
+            Ok(Memory { id: r.get(0)?, content: r.get(1)?, status, created_at: r.get(3)? })
+        })?
+        .collect()
+    }
+
+    pub fn active_memories(&self) -> Result<Vec<String>> {
+        let mut q = self.db.prepare("SELECT content FROM memories WHERE status = 'active' ORDER BY id")?;
+        q.query_map([], |r| r.get(0))?.collect()
+    }
+
+    pub fn add_memory(&self, content: &str, status: MemoryStatus) -> Result<Memory> {
+        let now = now();
+        self.db.execute(
+            "INSERT INTO memories (content, status, created_at) VALUES (?1, ?2, ?3)",
+            params![content, status_name(status), now],
+        )?;
+        Ok(Memory { id: self.db.last_insert_rowid(), content: content.into(), status, created_at: now })
+    }
+
+    /// Edit text and/or approve. Returns false if the memory no longer exists.
+    pub fn update_memory(&self, id: i64, content: &str, status: MemoryStatus) -> Result<bool> {
+        let n = self.db.execute(
+            "UPDATE memories SET content = ?2, status = ?3 WHERE id = ?1",
+            params![id, content, status_name(status)],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn delete_memory(&self, id: i64) -> Result<()> {
+        self.db.execute("DELETE FROM memories WHERE id = ?1", [id]).map(drop)
+    }
+
+    /// Newest first. Built from saved tool calls, so it covers every chat
+    /// that still exists; deleting a chat removes its entries too.
+    pub fn journal(&self, limit: usize) -> Result<Vec<JournalEntry>> {
+        let mut q = self.db.prepare(
+            "SELECT m.conversation_id, c.title, m.created_at, j.value,
+                    (SELECT t.content FROM messages t
+                      WHERE t.conversation_id = m.conversation_id AND t.role = 'tool'
+                        AND t.tool_call_id = j.value ->> 'id' AND t.id > m.id
+                      ORDER BY t.id LIMIT 1)
+             FROM messages m
+             JOIN conversations c ON c.id = m.conversation_id,
+                  json_each(m.tool_calls) j
+             WHERE m.role = 'assistant' AND m.tool_calls != '[]'
+             ORDER BY m.id DESC, j.key DESC
+             LIMIT ?1",
+        )?;
+        q.query_map([limit as i64], |r| {
+            let call: String = r.get(3)?;
+            Ok(JournalEntry {
+                conversation_id: r.get(0)?,
+                conversation_title: r.get(1)?,
+                created_at: r.get(2)?,
+                call: serde_json::from_str(&call).unwrap_or_else(|_| ToolCall::new("", "unknown", "")),
+                result: r.get(4)?,
+            })
+        })?
+        .collect()
+    }
+}
+
+fn status_name(status: MemoryStatus) -> &'static str {
+    match status {
+        MemoryStatus::Pending => "pending",
+        MemoryStatus::Active => "active",
+    }
+}
+
 fn title_from(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut title: String = line.chars().take(60).collect();
@@ -255,6 +362,33 @@ mod tests {
         s.delete_conversation(a.id).unwrap();
         assert!(s.messages(a.id).unwrap().is_empty(), "messages cascade");
         assert_eq!(s.conversations().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn memories_and_journal() {
+        let s = Store::open_in_memory().unwrap();
+        let m = s.add_memory("Prefers metric units", MemoryStatus::Pending).unwrap();
+        s.add_memory("Lives in Seattle", MemoryStatus::Active).unwrap();
+        assert_eq!(s.active_memories().unwrap(), ["Lives in Seattle"], "pending is not used");
+        assert!(s.update_memory(m.id, "Prefers metric", MemoryStatus::Active).unwrap());
+        assert_eq!(s.active_memories().unwrap().len(), 2);
+        s.delete_memory(m.id).unwrap();
+        assert_eq!(s.memories().unwrap().len(), 1);
+        assert!(!s.update_memory(m.id, "x", MemoryStatus::Active).unwrap());
+
+        let c = s.create_conversation("hi").unwrap();
+        s.add_message(c.id, &Message::user("hi"), "").unwrap();
+        let (a, b) = (ToolCall::new("a", "read_file", "{}"), ToolCall::new("b", "web_fetch", "{}"));
+        s.add_message(c.id, &Message { tool_calls: vec![a.clone(), b.clone()], ..Message::assistant("") }, "").unwrap();
+        s.add_message(c.id, &Message::tool_result("a", "file text"), "").unwrap();
+        // `b` never answered (turn stopped). A later turn reuses id `a`; it must not steal the old result.
+        s.add_message(c.id, &Message { tool_calls: vec![a.clone()], ..Message::assistant("") }, "").unwrap();
+        s.add_message(c.id, &Message::tool_result("a", "second"), "").unwrap();
+
+        let j = s.journal(10).unwrap();
+        let summary: Vec<(&str, Option<&str>)> = j.iter().map(|e| (e.call.function.name.as_str(), e.result.as_deref())).collect();
+        assert_eq!(summary, [("read_file", Some("second")), ("web_fetch", None), ("read_file", Some("file text"))]);
+        assert_eq!(j[0].conversation_title, "hi");
     }
 
     #[test]

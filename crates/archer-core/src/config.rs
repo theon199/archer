@@ -8,11 +8,13 @@ use std::{fs, io};
 use serde::{Deserialize, Serialize};
 
 use crate::llm::Endpoint;
+use crate::mcp::McpConfig;
 use crate::tools::{GROUPS, ToolConfig};
 
 const FILE: &str = "settings.json";
 const KEYRING_SERVICE: &str = "dev.archer.desktop";
 const KEYRING_USER: &str = "api-key";
+const TAVILY_USER: &str = "tavily-api-key";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -23,6 +25,8 @@ pub struct Settings {
     pub enabled_tools: Vec<String>,
     /// Folders the file tools may read.
     pub approved_folders: Vec<PathBuf>,
+    /// MCP servers in the standard `mcpServers` shape.
+    pub mcp_servers: McpConfig,
 }
 
 impl Default for Settings {
@@ -33,6 +37,7 @@ impl Default for Settings {
             // File tools are inert until a folder is approved, so all groups start on.
             enabled_tools: GROUPS.iter().map(|(id, _)| id.to_string()).collect(),
             approved_folders: Vec::new(),
+            mcp_servers: McpConfig::new(),
         }
     }
 }
@@ -72,7 +77,13 @@ impl Settings {
     }
 
     pub fn tool_config(&self, notes_dir: PathBuf) -> ToolConfig {
-        ToolConfig { enabled: self.enabled_tools.clone(), approved_folders: self.approved_folders.clone(), notes_dir }
+        ToolConfig {
+            enabled: self.enabled_tools.clone(),
+            approved_folders: self.approved_folders.clone(),
+            notes_dir,
+            tavily_key: None,
+            memory_store: None,
+        }
     }
 
     pub fn endpoint(&self, api_key: Option<String>) -> Endpoint {
@@ -80,21 +91,37 @@ impl Settings {
     }
 }
 
-fn key_entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| format!("credential store unavailable: {e}"))
+fn key_entry(user: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(KEYRING_SERVICE, user).map_err(|e| format!("credential store unavailable: {e}"))
+}
+
+fn load_secret(user: &str) -> Result<Option<String>, String> {
+    match key_entry(user)?.get_password() {
+        Ok(k) => Ok(Some(k)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(format!("could not read {user}: {e}")),
+    }
 }
 
 pub fn load_api_key() -> Result<Option<String>, String> {
-    match key_entry()?.get_password() {
-        Ok(k) => Ok(Some(k)),
-        Err(keyring::Error::NoEntry) => Ok(None),
-        Err(e) => Err(format!("could not read API key: {e}")),
-    }
+    load_secret(KEYRING_USER)
+}
+
+pub fn load_tavily_key() -> Result<Option<String>, String> {
+    load_secret(TAVILY_USER)
 }
 
 /// Empty or whitespace removes the stored key.
 pub fn store_api_key(key: &str) -> Result<(), String> {
-    let entry = key_entry()?;
+    store_secret(KEYRING_USER, key)
+}
+
+pub fn store_tavily_key(key: &str) -> Result<(), String> {
+    store_secret(TAVILY_USER, key)
+}
+
+fn store_secret(user: &str, key: &str) -> Result<(), String> {
+    let entry = key_entry(user)?;
     let key = key.trim();
     let result = if key.is_empty() {
         match entry.delete_credential() {
@@ -104,7 +131,7 @@ pub fn store_api_key(key: &str) -> Result<(), String> {
     } else {
         entry.set_password(key)
     };
-    result.map_err(|e| format!("could not save API key: {e}"))
+    result.map_err(|e| format!("could not save {user}: {e}"))
 }
 
 #[cfg(test)]

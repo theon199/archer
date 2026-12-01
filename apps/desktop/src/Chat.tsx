@@ -69,9 +69,18 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`
   }, [draft])
 
+  // Results keyed by `${assistantMessageId}:${callId}`: pairs each result with
+  // the latest call before it, so ids reused across turns can't cross over.
   const results = useMemo(() => {
     const map = new Map<string, api.StoredMessage>()
-    for (const m of messages) if (m.role === 'tool' && m.tool_call_id) map.set(m.tool_call_id, m)
+    const owner = new Map<string, number>()
+    for (const m of messages) {
+      if (m.role === 'assistant') for (const c of m.tool_calls) owner.set(c.id, m.id)
+      else if (m.role === 'tool' && m.tool_call_id) {
+        const o = owner.get(m.tool_call_id)
+        if (o !== undefined) map.set(`${o}:${m.tool_call_id}`, m)
+      }
+    }
     return map
   }, [messages])
 
@@ -248,33 +257,18 @@ function MessageView(props: {
       {m.content && <Markdown text={m.content} />}
       {m.tool_calls.length > 0 && (
         <div className="tool-calls">
-          {m.tool_calls.map((c) => (
-            <ToolCallView key={c.id} call={c} result={results.get(c.id)} running={busy && !results.has(c.id)} />
-          ))}
+          {m.tool_calls.map((c) => {
+            const result = results.get(`${m.id}:${c.id}`)
+            return <ToolCallView key={c.id} call={c} result={result} running={busy && !result} />
+          })}
         </div>
       )}
     </div>
   )
 }
 
-const TOOL_LABELS: Record<string, [string, string]> = {
-  // name: [label, argument to show]
-  read_file: ['Read', 'path'],
-  list_files: ['Listed', 'path'],
-  create_note: ['Saved note', 'title'],
-  search_notes: ['Searched notes', 'query'],
-  web_fetch: ['Fetched', 'url'],
-}
-
 function ToolCallView({ call, result, running }: { call: api.ToolCall; result?: api.StoredMessage; running: boolean }) {
-  const [label, key] = TOOL_LABELS[call.function.name] ?? [call.function.name, '']
-  let args: Record<string, unknown> = {}
-  try {
-    args = JSON.parse(call.function.arguments || '{}')
-  } catch {
-    /* shown raw below */
-  }
-  const subject = typeof args[key] === 'string' ? (args[key] as string) : ''
+  const { label, subject } = api.describeCall(call)
   const failed = result ? api.isToolError(result) : false
   const state = running ? 'running' : failed ? 'failed' : result ? 'done' : 'stopped'
 

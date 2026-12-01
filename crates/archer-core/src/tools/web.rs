@@ -84,6 +84,78 @@ async fn fetch(raw: &str) -> ToolResult {
     }
 }
 
+pub const TAVILY_URL: &str = "https://api.tavily.com/search";
+
+/// Web search through Tavily. Results carry URLs so the model can cite them.
+pub struct WebSearch {
+    pub api_key: String,
+    /// [`TAVILY_URL`] outside tests.
+    pub endpoint: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SearchResponse {
+    #[serde(default)]
+    results: Vec<SearchHit>,
+}
+
+#[derive(serde::Deserialize)]
+struct SearchHit {
+    title: String,
+    url: String,
+    #[serde(default)]
+    content: String,
+}
+
+impl Tool for WebSearch {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::function(
+            "web_search",
+            "Search the web. Returns numbered results with URLs; cite the URLs you rely on.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "max_results": { "type": "integer", "minimum": 1, "maximum": 10 }
+                },
+                "required": ["query"]
+            }),
+        )
+    }
+
+    fn call(&self, args: Value) -> BoxFuture<'_, ToolResult> {
+        async move {
+            let query = arg(&args, "query")?;
+            let max = args.get("max_results").and_then(Value::as_u64).unwrap_or(5).clamp(1, 10);
+            let res = reqwest::Client::new()
+                .post(&self.endpoint)
+                .bearer_auth(&self.api_key)
+                .timeout(Duration::from_secs(30))
+                .json(&json!({ "query": query, "max_results": max }))
+                .send()
+                .await
+                .map_err(|e| format!("search request failed: {e}"))?;
+            let status = res.status();
+            if !status.is_success() {
+                let body = res.text().await.unwrap_or_default();
+                return Err(format!("search failed ({status}): {}", body.chars().take(300).collect::<String>()));
+            }
+            let body: SearchResponse = res.json().await.map_err(|e| format!("unexpected search response: {e}"))?;
+            if body.results.is_empty() {
+                return Ok(format!("No results for \"{query}\"."));
+            }
+            Ok(body
+                .results
+                .iter()
+                .enumerate()
+                .map(|(i, h)| format!("[{}] {}\n{}\n{}", i + 1, h.title, h.url, h.content.trim()))
+                .collect::<Vec<_>>()
+                .join("\n\n"))
+        }
+        .boxed()
+    }
+}
+
 /// Resolves the host and fails unless every address is public.
 async fn public_addr(url: &Url) -> Result<SocketAddr, String> {
     let port = url.port_or_known_default().unwrap_or(80);
@@ -146,6 +218,23 @@ mod tests {
         for ip in ["1.1.1.1", "93.184.216.34", "2606:4700::1111"] {
             assert!(is_public(ip.parse().unwrap()), "{ip} should pass");
         }
+    }
+
+    #[tokio::test]
+    async fn search_formats_numbered_results_with_urls() {
+        use wiremock::matchers::{header, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(header("authorization", "Bearer tvly-test"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "results": [{"title": "Rust", "url": "https://rust-lang.org", "content": " A language. "}]
+            })))
+            .mount(&server)
+            .await;
+        let tool = WebSearch { api_key: "tvly-test".into(), endpoint: server.uri() };
+        let out = tool.call(json!({"query": "rust"})).await.unwrap();
+        assert_eq!(out, "[1] Rust\nhttps://rust-lang.org\nA language.");
     }
 
     #[tokio::test]

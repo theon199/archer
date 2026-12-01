@@ -176,15 +176,17 @@ fn merge_call(calls: &mut Vec<ToolCall>, d: ToolCallDelta) {
     }
 }
 
-/// Drops nameless fragments and fills in ids some servers leave out.
+/// Drops nameless fragments and fills in ids some servers leave out. Ids
+/// must be unique across the whole conversation, not just this turn.
 fn finish_calls(calls: Vec<ToolCall>, round: usize) -> Vec<ToolCall> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros()).unwrap_or(0);
     calls
         .into_iter()
         .filter(|c| !c.function.name.is_empty())
         .enumerate()
         .map(|(i, mut c)| {
             if c.id.is_empty() {
-                c.id = format!("call_{round}_{i}");
+                c.id = format!("call_{stamp}_{round}_{i}");
             }
             c
         })
@@ -220,6 +222,7 @@ mod tests {
         assert_eq!(calls.iter().map(|c| c.function.arguments.as_str()).collect::<Vec<_>>(), ["{}", "{}"]);
 
         let done = finish_calls(vec![ToolCall::new("", "f", "{}"), ToolCall::new("", "", "")], 2);
-        assert_eq!(done, [ToolCall::new("call_2_0", "f", "{}")]);
+        assert_eq!(done.len(), 1);
+        assert!(done[0].id.starts_with("call_") && done[0].id.ends_with("_2_0"));
     }
 }

@@ -3,16 +3,18 @@
 //! group's tools are never offered to the model.
 
 pub mod files;
+pub mod memory;
 pub mod notes;
 pub mod web;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
 use serde_json::Value;
 
 use crate::llm::ToolSpec;
+use crate::store::Store;
 
 /// Ok is shown to the model as the result; Err as an error message it can react to.
 pub type ToolResult = Result<String, String>;
@@ -26,7 +28,9 @@ pub trait Tool: Send + Sync {
 pub const GROUPS: &[(&str, &str)] = &[
     ("files", "Read files in approved folders"),
     ("notes", "Create and search notes"),
-    ("web", "Fetch public web pages"),
+    ("web", "Search the web and fetch public pages"),
+    ("memory", "Suggest memories (you approve each one)"),
+    ("mcp", "Use tools from MCP servers"),
 ];
 
 pub struct ToolConfig {
@@ -34,6 +38,16 @@ pub struct ToolConfig {
     pub enabled: Vec<String>,
     pub approved_folders: Vec<PathBuf>,
     pub notes_dir: PathBuf,
+    /// Enables `web_search` when set.
+    pub tavily_key: Option<String>,
+    /// Enables `remember` when set.
+    pub memory_store: Option<Arc<Mutex<Store>>>,
+}
+
+impl ToolConfig {
+    pub fn enabled(&self, group: &str) -> bool {
+        self.enabled.iter().any(|g| g == group)
+    }
 }
 
 /// Results longer than this are cut so one tool call can't flood the context.
@@ -49,8 +63,10 @@ pub struct Registry {
 }
 
 impl Registry {
-    pub fn new(config: &ToolConfig) -> Self {
-        let on = |group: &str| config.enabled.iter().any(|g| g == group);
+    /// `extra` are tools from outside the built-in set (MCP); the caller
+    /// decides whether they are allowed.
+    pub fn new(config: &ToolConfig, extra: Vec<Box<dyn Tool>>) -> Self {
+        let on = |group: &str| config.enabled(group);
         let mut tools: Vec<Box<dyn Tool>> = Vec::new();
         if on("files") {
             let roots = Arc::new(files::canonical_roots(&config.approved_folders));
@@ -63,8 +79,19 @@ impl Registry {
         }
         if on("web") {
             tools.push(Box::new(web::WebFetch));
+            if let Some(key) = config.tavily_key.clone() {
+                tools.push(Box::new(web::WebSearch { api_key: key, endpoint: web::TAVILY_URL.into() }));
+            }
         }
-        Self { tools: tools.into_iter().map(|t| (t.spec(), t)).collect() }
+        if let (true, Some(store)) = (on("memory"), &config.memory_store) {
+            tools.push(Box::new(memory::Remember { store: store.clone() }));
+        }
+        tools.extend(extra);
+        // First wins on a name clash, so a server can't shadow a built-in tool.
+        let mut seen = std::collections::HashSet::new();
+        Self {
+            tools: tools.into_iter().map(|t| (t.spec(), t)).filter(|(s, _)| seen.insert(s.function.name.clone())).collect(),
+        }
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
