@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::llm::{Message, Role, ToolCall};
 use crate::tools::session::TodoItem;
@@ -19,6 +19,94 @@ pub struct Conversation {
     pub updated_at: i64,
     /// Folder the chat works in: project instructions, relative `@` paths, default terminal folder.
     pub working_folder: Option<String>,
+    /// `chat`, `subagent` or `scheduled`.
+    pub kind: String,
+    /// The chat that started this subagent.
+    pub parent_id: Option<i64>,
+    /// Tool groups this chat may use, a subset of the enabled ones; `None` for all.
+    pub tool_groups: Option<Vec<String>>,
+    /// Approval kinds (`command`, `write`, ...) the owner pre-approved for a scheduled run.
+    pub preapproved: Vec<String>,
+    /// Persona name; `None` uses the default from Settings.
+    pub persona: Option<String>,
+}
+
+const CONVERSATION_COLUMNS: &str = "id, title, updated_at, working_folder, kind, parent_id, tool_groups, preapproved, persona";
+
+fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
+    let groups: Option<String> = r.get(6)?;
+    let preapproved: String = r.get(7)?;
+    Ok(Conversation {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        updated_at: r.get(2)?,
+        working_folder: r.get(3)?,
+        kind: r.get(4)?,
+        parent_id: r.get(5)?,
+        tool_groups: groups.and_then(|g| serde_json::from_str(&g).ok()),
+        preapproved: serde_json::from_str(&preapproved).unwrap_or_default(),
+        persona: r.get(8)?,
+    })
+}
+
+/// Options for a conversation the app starts on its own (subagents, scheduled runs).
+#[derive(Debug, Clone, Default)]
+pub struct NewConversation<'a> {
+    pub title: &'a str,
+    pub kind: &'a str,
+    pub parent_id: Option<i64>,
+    pub working_folder: Option<&'a str>,
+    pub tool_groups: Option<&'a [String]>,
+    pub preapproved: &'a [String],
+}
+
+/// A prompt (or skill) the app runs on a schedule while it is open.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Schedule {
+    pub id: i64,
+    pub name: String,
+    pub prompt: String,
+    /// Skill whose instructions lead the prompt.
+    pub skill: Option<String>,
+    /// Cron expression or a phrase from `schedule::parse`.
+    pub spec: String,
+    pub enabled: bool,
+    /// Approval kinds that run without asking in this task's chats.
+    pub preapproved: Vec<String>,
+    /// Show an OS notification when a run finishes.
+    pub notify: bool,
+    pub working_folder: Option<String>,
+    /// Epoch ms; `None` while paused or unparseable.
+    pub next_run: Option<i64>,
+    pub last_run: Option<i64>,
+    /// `running`, `done`, `failed: ...` or `stopped`.
+    pub last_status: Option<String>,
+    pub last_conversation_id: Option<i64>,
+    pub created_at: i64,
+}
+
+const SCHEDULE_COLUMNS: &str =
+    "id, name, prompt, skill, spec, enabled, preapproved, notify, working_folder, next_run, last_run, last_status, last_conversation_id, created_at";
+
+fn schedule_row(r: &rusqlite::Row) -> Result<Schedule> {
+    let pre: String = r.get(6)?;
+    Ok(Schedule {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        prompt: r.get(2)?,
+        skill: r.get(3)?,
+        spec: r.get(4)?,
+        enabled: r.get(5)?,
+        preapproved: serde_json::from_str(&pre).unwrap_or_default(),
+        notify: r.get(7)?,
+        working_folder: r.get(8)?,
+        next_run: r.get(9)?,
+        last_run: r.get(10)?,
+        last_status: r.get(11)?,
+        last_conversation_id: r.get(12)?,
+        created_at: r.get(13)?,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -113,6 +201,28 @@ const MIGRATIONS: &[&str] = &[
      END;
      INSERT INTO messages_fts (rowid, content)
          SELECT id, content FROM messages WHERE role IN ('user', 'assistant') AND content != '';",
+    // 5: subagents, scheduled runs and personas per chat; scheduled tasks.
+    "ALTER TABLE conversations ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat';
+     ALTER TABLE conversations ADD COLUMN parent_id INTEGER REFERENCES conversations(id) ON DELETE SET NULL;
+     ALTER TABLE conversations ADD COLUMN tool_groups TEXT;
+     ALTER TABLE conversations ADD COLUMN preapproved TEXT NOT NULL DEFAULT '[]';
+     ALTER TABLE conversations ADD COLUMN persona TEXT;
+     CREATE TABLE schedules (
+         id INTEGER PRIMARY KEY,
+         name TEXT NOT NULL,
+         prompt TEXT NOT NULL,
+         skill TEXT,
+         spec TEXT NOT NULL,
+         enabled INTEGER NOT NULL DEFAULT 1,
+         preapproved TEXT NOT NULL DEFAULT '[]',
+         notify INTEGER NOT NULL DEFAULT 0,
+         working_folder TEXT,
+         next_run INTEGER,
+         last_run INTEGER,
+         last_status TEXT,
+         last_conversation_id INTEGER REFERENCES conversations(id) ON DELETE SET NULL,
+         created_at INTEGER NOT NULL
+     );",
 ];
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -203,22 +313,51 @@ impl Store {
 
     /// Most recently active first.
     pub fn conversations(&self) -> Result<Vec<Conversation>> {
-        let mut q = self
-            .db
-            .prepare("SELECT id, title, updated_at, working_folder FROM conversations ORDER BY updated_at DESC, id DESC")?;
-        q.query_map([], |r| Ok(Conversation { id: r.get(0)?, title: r.get(1)?, updated_at: r.get(2)?, working_folder: r.get(3)? }))?
-            .collect()
+        let mut q =
+            self.db.prepare(&format!("SELECT {CONVERSATION_COLUMNS} FROM conversations ORDER BY updated_at DESC, id DESC"))?;
+        q.query_map([], conversation_row)?.collect()
+    }
+
+    pub fn conversation(&self, id: i64) -> Result<Option<Conversation>> {
+        self.db.query_row(&format!("SELECT {CONVERSATION_COLUMNS} FROM conversations WHERE id = ?1"), [id], conversation_row).optional()
+    }
+
+    /// Subagents a chat started, oldest first.
+    pub fn children(&self, parent_id: i64) -> Result<Vec<Conversation>> {
+        let mut q = self.db.prepare(&format!("SELECT {CONVERSATION_COLUMNS} FROM conversations WHERE parent_id = ?1 ORDER BY id"))?;
+        q.query_map([parent_id], conversation_row)?.collect()
     }
 
     /// Title is derived from the opening message.
     pub fn create_conversation(&self, first_message: &str) -> Result<Conversation> {
+        self.create_special(&NewConversation { title: first_message, kind: "chat", ..Default::default() })
+    }
+
+    pub fn create_special(&self, new: &NewConversation) -> Result<Conversation> {
         let now = now();
-        let title = title_from(first_message);
+        let groups = new.tool_groups.map(|g| serde_json::to_string(g).expect("groups serialize"));
+        let pre = serde_json::to_string(new.preapproved).expect("kinds serialize");
         self.db.execute(
-            "INSERT INTO conversations (title, created_at, updated_at) VALUES (?1, ?2, ?2)",
-            params![title, now],
+            "INSERT INTO conversations (title, created_at, updated_at, kind, parent_id, working_folder, tool_groups, preapproved)
+             VALUES (?1, ?2, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![title_from(new.title), now, new.kind, new.parent_id, new.working_folder, groups, pre],
         )?;
-        Ok(Conversation { id: self.db.last_insert_rowid(), title, updated_at: now, working_folder: None })
+        Ok(self.conversation(self.db.last_insert_rowid())?.expect("just inserted"))
+    }
+
+    pub fn set_persona(&self, id: i64, persona: Option<&str>) -> Result<()> {
+        self.db.execute("UPDATE conversations SET persona = ?2 WHERE id = ?1", params![id, persona]).map(drop)
+    }
+
+    /// The text of the latest assistant message that has any.
+    pub fn last_answer(&self, conversation_id: i64) -> Result<Option<String>> {
+        self.db
+            .query_row(
+                "SELECT content FROM messages WHERE conversation_id = ?1 AND role = 'assistant' AND content != '' ORDER BY id DESC LIMIT 1",
+                [conversation_id],
+                |r| r.get(0),
+            )
+            .optional()
     }
 
     pub fn set_working_folder(&self, id: i64, folder: Option<&str>) -> Result<()> {
@@ -423,6 +562,62 @@ impl Store {
     }
 }
 
+impl Store {
+    pub fn schedules(&self) -> Result<Vec<Schedule>> {
+        let mut q = self.db.prepare(&format!("SELECT {SCHEDULE_COLUMNS} FROM schedules ORDER BY id"))?;
+        q.query_map([], schedule_row)?.collect()
+    }
+
+    pub fn schedule(&self, id: i64) -> Result<Option<Schedule>> {
+        self.db.query_row(&format!("SELECT {SCHEDULE_COLUMNS} FROM schedules WHERE id = ?1"), [id], schedule_row).optional()
+    }
+
+    /// Inserts when `s.id` is 0, otherwise updates every owner-editable field and `next_run`.
+    pub fn save_schedule(&self, s: &Schedule) -> Result<Schedule> {
+        let pre = serde_json::to_string(&s.preapproved).expect("kinds serialize");
+        if s.id == 0 {
+            self.db.execute(
+                "INSERT INTO schedules (name, prompt, skill, spec, enabled, preapproved, notify, working_folder, next_run, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![s.name, s.prompt, s.skill, s.spec, s.enabled, pre, s.notify, s.working_folder, s.next_run, now()],
+            )?;
+            return Ok(self.schedule(self.db.last_insert_rowid())?.expect("just inserted"));
+        }
+        self.db.execute(
+            "UPDATE schedules SET name = ?2, prompt = ?3, skill = ?4, spec = ?5, enabled = ?6, preapproved = ?7, notify = ?8,
+                 working_folder = ?9, next_run = ?10 WHERE id = ?1",
+            params![s.id, s.name, s.prompt, s.skill, s.spec, s.enabled, pre, s.notify, s.working_folder, s.next_run],
+        )?;
+        self.schedule(s.id)?.ok_or(Error::QueryReturnedNoRows)
+    }
+
+    pub fn delete_schedule(&self, id: i64) -> Result<bool> {
+        Ok(self.db.execute("DELETE FROM schedules WHERE id = ?1", [id])? > 0)
+    }
+
+    /// Records a run starting (`next_run` moves on) or finishing (`next_run` untouched when `None`).
+    pub fn mark_schedule(&self, id: i64, next_run: Option<Option<i64>>, last_run: Option<i64>, status: &str, conversation_id: Option<i64>) -> Result<()> {
+        if let Some(next) = next_run {
+            self.db.execute("UPDATE schedules SET next_run = ?2 WHERE id = ?1", params![id, next])?;
+        }
+        self.db
+            .execute(
+                "UPDATE schedules SET last_run = coalesce(?2, last_run), last_status = ?3,
+                     last_conversation_id = coalesce(?4, last_conversation_id) WHERE id = ?1",
+                params![id, last_run, status, conversation_id],
+            )
+            .map(drop)
+    }
+
+    /// Enabled tasks whose next run is at or before `now` (epoch ms).
+    pub fn due_schedules(&self, now: i64) -> Result<Vec<Schedule>> {
+        let mut q = self.db.prepare(&format!(
+            "SELECT {SCHEDULE_COLUMNS} FROM schedules WHERE enabled = 1 AND next_run IS NOT NULL AND next_run <= ?1 ORDER BY next_run"
+        ))?;
+        q.query_map([now], schedule_row)?.collect()
+    }
+}
+
 fn status_name(status: MemoryStatus) -> &'static str {
     match status {
         MemoryStatus::Pending => "pending",
@@ -457,7 +652,7 @@ fn role_from(name: &str) -> Role {
     }
 }
 
-fn now() -> i64 {
+pub fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 

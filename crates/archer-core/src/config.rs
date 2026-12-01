@@ -7,7 +7,8 @@ use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
-use crate::llm::Endpoint;
+use crate::hooks::Hook;
+use crate::llm::{ChatClient, Endpoint};
 use crate::mcp::McpConfig;
 use crate::tools::safety::{AllowRule, DEFAULT_DENIED};
 use crate::tools::{GROUPS, ToolConfig};
@@ -36,6 +37,45 @@ pub struct Settings {
     pub about_me: String,
     /// MCP servers in the standard `mcpServers` shape.
     pub mcp_servers: McpConfig,
+    /// Tried in order when the main endpoint fails. Keys live in the keychain by `id`.
+    pub fallback_endpoints: Vec<FallbackEndpoint>,
+    /// Named system prompt blocks the owner can switch between.
+    pub personas: Vec<Persona>,
+    /// Persona name used by chats that have not picked one; empty for none.
+    pub default_persona: String,
+    /// Shell commands run at points in a turn.
+    pub hooks: Vec<Hook>,
+    /// Skill folder names the model is not told about.
+    pub disabled_skills: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FallbackEndpoint {
+    /// Stable id for the keychain entry, so reordering keeps keys attached.
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Persona {
+    pub name: String,
+    pub prompt: String,
+}
+
+fn default_personas() -> Vec<Persona> {
+    let p = |name: &str, prompt: &str| Persona { name: name.into(), prompt: prompt.into() };
+    vec![
+        p(
+            "Concise engineer",
+            "Answer like a senior engineer in a hurry: lead with the answer, keep prose short, show code over explanation, and say plainly when something is a bad idea.",
+        ),
+        p(
+            "Teacher",
+            "Explain like a patient teacher: start from what the owner already knows, build up in small steps, use a concrete example for each idea, and end with a short check of understanding.",
+        ),
+    ]
 }
 
 impl Default for Settings {
@@ -51,6 +91,11 @@ impl Default for Settings {
             denied_patterns: DEFAULT_DENIED.iter().map(|p| p.to_string()).collect(),
             about_me: String::new(),
             mcp_servers: McpConfig::new(),
+            fallback_endpoints: Vec::new(),
+            personas: default_personas(),
+            default_persona: String::new(),
+            hooks: Vec::new(),
+            disabled_skills: Vec::new(),
         }
     }
 }
@@ -89,11 +134,48 @@ impl Settings {
             r.prefix = r.prefix.split_whitespace().collect::<Vec<_>>().join(" ");
         }
         self.denied_patterns = self.denied_patterns.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
-        let url = reqwest::Url::parse(&self.base_url).map_err(|e| format!("Base URL is not valid: {e}"))?;
-        if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
-            return Err("Base URL must start with http:// or https:// and include a host".into());
+        check_url(&self.base_url, "Base URL")?;
+        for f in &mut self.fallback_endpoints {
+            f.name = f.name.trim().to_string();
+            f.base_url = f.base_url.trim().trim_end_matches('/').to_string();
+            f.model = f.model.trim().to_string();
+            if f.name.is_empty() {
+                f.name = f.base_url.clone();
+            }
+            check_url(&f.base_url, &format!("Fallback \"{}\"", f.name))?;
+            if f.id.trim().is_empty() {
+                return Err(format!("Fallback \"{}\" has no id", f.name));
+            }
         }
+        for p in &mut self.personas {
+            p.name = p.name.trim().to_string();
+            p.prompt = p.prompt.trim().to_string();
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.personas.retain(|p| !p.name.is_empty() && seen.insert(p.name.to_lowercase()));
+        self.default_persona = self.default_persona.trim().to_string();
+        if self.persona(&self.default_persona).is_none() {
+            self.default_persona.clear();
+        }
+        crate::hooks::normalize(&mut self.hooks);
         Ok(self)
+    }
+
+    /// Case-insensitive lookup; empty name finds nothing.
+    pub fn persona(&self, name: &str) -> Option<&Persona> {
+        let name = name.trim();
+        (!name.is_empty()).then(|| self.personas.iter().find(|p| p.name.eq_ignore_ascii_case(name))).flatten()
+    }
+
+    /// The main endpoint followed by the fallbacks, with their keychain keys.
+    pub fn client(&self, api_key: Option<String>) -> Result<ChatClient, String> {
+        let mut endpoints = vec![(self.base_url.clone(), self.endpoint(api_key))];
+        for f in &self.fallback_endpoints {
+            let model = if f.model.is_empty() { self.model.clone() } else { f.model.clone() };
+            let api_key = load_secret(&endpoint_key_user(&f.id))?;
+            endpoints.push((f.name.clone(), Endpoint { base_url: f.base_url.clone(), api_key, model }));
+        }
+        Ok(ChatClient::with_fallbacks(endpoints))
     }
 
     pub fn tool_config(&self, notes_dir: PathBuf) -> ToolConfig {
@@ -111,6 +193,27 @@ impl Settings {
     pub fn endpoint(&self, api_key: Option<String>) -> Endpoint {
         Endpoint { base_url: self.base_url.clone(), api_key, model: self.model.clone() }
     }
+}
+
+fn check_url(url: &str, label: &str) -> Result<(), String> {
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("{label} is not valid: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
+        return Err(format!("{label} must start with http:// or https:// and include a host"));
+    }
+    Ok(())
+}
+
+fn endpoint_key_user(id: &str) -> String {
+    format!("api-key-{id}")
+}
+
+pub fn load_endpoint_key(id: &str) -> Result<Option<String>, String> {
+    load_secret(&endpoint_key_user(id))
+}
+
+/// Empty or whitespace removes the stored key. Several keys may be separated by commas.
+pub fn store_endpoint_key(id: &str, key: &str) -> Result<(), String> {
+    store_secret(&endpoint_key_user(id), key)
 }
 
 fn key_entry(user: &str) -> Result<keyring::Entry, String> {

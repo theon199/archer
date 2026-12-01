@@ -5,11 +5,15 @@ import * as api from './api.ts'
 import Chat from './Chat.tsx'
 import Journal from './Journal.tsx'
 import Memory from './Memory.tsx'
+import { save as saveDialog } from '@tauri-apps/plugin-dialog'
+import Panel from './Panel.tsx'
 import PreviewPane from './PreviewPane.tsx'
+import Schedules from './Schedules.tsx'
 import Settings, { type SettingsView } from './Settings.tsx'
+import Skills from './Skills.tsx'
 import TerminalPane from './TerminalPane.tsx'
 
-type PanelName = 'settings' | 'memory' | 'journal'
+type PanelName = 'settings' | 'memory' | 'journal' | 'schedules' | 'skills' | 'export'
 
 export default function App() {
   const [settings, setSettings] = useState<SettingsView | null>(null)
@@ -31,6 +35,11 @@ export default function App() {
   }, [terminalOpen])
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [chatFolder, setChatFolder] = useState<string | null>(null)
+  const [skillNames, setSkillNames] = useState<string[]>([])
+  const loadSkills = useCallback(() => {
+    api.listSkills().then((s) => setSkillNames(s.filter((x) => x.enabled).map((x) => x.name)), () => {})
+  }, [])
+  useEffect(loadSkills, [loadSkills])
 
   // The model can open or close the preview at any time.
   useEffect(() => {
@@ -149,6 +158,15 @@ export default function App() {
           <button className="btn ghost nav-btn" onClick={() => setPanel('journal')}>
             Journal
           </button>
+          <button className="btn ghost nav-btn" onClick={() => setPanel('schedules')}>
+            Schedules
+          </button>
+          <button className="btn ghost nav-btn" onClick={() => setPanel('skills')}>
+            Skills
+          </button>
+          <button className="btn ghost nav-btn" onClick={() => setPanel('export')}>
+            Export
+          </button>
           <button className="btn ghost nav-btn" onClick={() => setTerminalOpen((t) => !t)} aria-pressed={terminalOpen}>
             Terminal
           </button>
@@ -170,6 +188,13 @@ export default function App() {
             onFolderChange={setChatFolder}
             onNewChat={(folder) => open(null, folder)}
             onModelChange={(model) => setSettings((s) => (s ? { ...s, model } : s))}
+            conversation={view.id === null ? null : (conversations.find((c) => c.id === view.id) ?? null)}
+            personas={settings.personas.map((p) => p.name)}
+            defaultPersona={settings.default_persona}
+            onOpenChat={(id) => {
+              refresh()
+              open(id)
+            }}
             onCreated={(c) => {
               setActiveId(c.id)
               setConversations((cs) => [c, ...cs])
@@ -197,6 +222,20 @@ export default function App() {
         />
       )}
       {panel === 'memory' && <Memory onClose={closePanel} onChange={refresh} />}
+      {panel === 'schedules' && settings && (
+        <Schedules
+          onClose={closePanel}
+          folders={[...new Set([...settings.approved_folders, ...settings.writable_folders])]}
+          skills={skillNames}
+          onOpen={(id) => {
+            setPanel(null)
+            refresh()
+            open(id)
+          }}
+        />
+      )}
+      {panel === 'skills' && <Skills onClose={closePanel} onChange={loadSkills} />}
+      {panel === 'export' && <ExportPanel activeId={activeId} onClose={closePanel} />}
       {panel === 'journal' && (
         <Journal
           onClose={closePanel}
@@ -227,6 +266,9 @@ function ConversationItem(props: {
   return (
     <div className={`conv ${props.active ? 'active' : ''}`}>
       <button className="conv-title" onClick={props.onOpen} title={props.conversation.title}>
+        {props.conversation.kind !== 'chat' && (
+          <span className="conv-kind">{props.conversation.kind === 'subagent' ? 'sub' : 'sched'}</span>
+        )}
         {props.conversation.title}
       </button>
       <button
@@ -237,6 +279,59 @@ function ConversationItem(props: {
         {confirming ? 'Delete' : '✕'}
       </button>
     </div>
+  )
+}
+
+/** Export the open chat, or every chat, as Markdown or JSONL. */
+function ExportPanel({ activeId, onClose }: { activeId: number | null; onClose: () => void }) {
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null)
+  async function run(all: boolean, format: 'markdown' | 'jsonl') {
+    setStatus(null)
+    const ext = format === 'markdown' ? 'md' : 'jsonl'
+    const path = await saveDialog({
+      defaultPath: `${all ? 'archer-chats' : `archer-chat-${activeId}`}.${ext}`,
+      filters: [{ name: format === 'markdown' ? 'Markdown' : 'JSON Lines', extensions: [ext] }],
+    })
+    if (!path) return
+    try {
+      const n = await api.exportChats(all ? null : activeId, format, path)
+      setStatus({ ok: true, text: `Exported ${n} chat${n === 1 ? '' : 's'} to ${path}` })
+    } catch (e) {
+      setStatus({ ok: false, text: String(e) })
+    }
+  }
+  return (
+    <Panel title="Export chats" onClose={onClose}>
+      <div className="panel-body">
+        <p className="muted small-text">
+          Markdown is for reading. JSONL has one message per line with its role, content, tool calls and tool results.
+        </p>
+        <div className="mem-group">
+          <h3>This chat</h3>
+          {activeId === null && <p className="muted small-text">Open a chat to export it.</p>}
+          <div className="row">
+            <button className="btn" disabled={activeId === null} onClick={() => void run(false, 'markdown')}>
+              Markdown
+            </button>
+            <button className="btn" disabled={activeId === null} onClick={() => void run(false, 'jsonl')}>
+              JSONL
+            </button>
+          </div>
+        </div>
+        <div className="mem-group">
+          <h3>All chats</h3>
+          <div className="row">
+            <button className="btn" onClick={() => void run(true, 'markdown')}>
+              Markdown
+            </button>
+            <button className="btn" onClick={() => void run(true, 'jsonl')}>
+              JSONL
+            </button>
+          </div>
+        </div>
+        {status && <p className={`status flush ${status.ok ? 'ok' : 'error'}`}>{status.text}</p>}
+      </div>
+    </Panel>
   )
 }
 

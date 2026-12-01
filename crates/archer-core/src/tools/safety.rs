@@ -54,7 +54,7 @@ pub const DEFAULT_DENIED: &[&str] = &[
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ApprovalRequest {
-    /// `command`, `code`, `write` or `patch`.
+    /// `command`, `code`, `write`, `patch`, `skill` or `schedule`.
     pub kind: &'static str,
     pub folder: String,
     pub subject: String,
@@ -72,6 +72,14 @@ pub struct Guard {
     pub settings_dir: Option<PathBuf>,
     /// Saves each file's original bytes before the turn first changes it.
     pub checkpoint: Option<Arc<crate::checkpoint::Checkpoint>>,
+}
+
+/// What a scheduled run's host answers for an approval kind the owner
+/// pre-approved for that task. Journaled as such, never as the owner's click.
+pub const PREAPPROVED: &str = "preapproved";
+
+fn approved_label(answer: &str) -> &'static str {
+    if answer == PREAPPROVED { "pre-approved for this scheduled task" } else { "approved once" }
 }
 
 static NEXT_PROMPT: AtomicU64 = AtomicU64::new(1);
@@ -106,6 +114,10 @@ impl Guard {
                 self.record(tool, command, "approved once");
                 Ok(())
             }
+            Some(PREAPPROVED) => {
+                self.record(tool, command, "pre-approved for this scheduled task");
+                Ok(())
+            }
             Some("always") if !prefix.is_empty() => {
                 let rule = AllowRule { prefix: prefix.clone(), folder: Some(cwd.to_path_buf()) };
                 self.allowed.lock().unwrap().push(rule.clone());
@@ -126,8 +138,8 @@ impl Guard {
         let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
         let request = ApprovalRequest { kind, folder, subject: subject.clone(), detail, prefix: None };
         match self.ask(request).await.as_deref() {
-            Some("once" | "always") => {
-                self.record(tool, &subject, "approved once");
+            Some(answer @ ("once" | "always" | PREAPPROVED)) => {
+                self.record(tool, &subject, approved_label(answer));
                 if let Some(cp) = &self.checkpoint {
                     // No checkpoint, no write: an edit that can't be rolled back must not happen silently.
                     cp.save(path).map_err(|e| format!("could not save a checkpoint before writing: {e}"))?;
@@ -141,19 +153,20 @@ impl Guard {
     /// Scripts always ask; the card shows the whole script.
     pub async fn check_code(&self, tool: &str, language: &str, code: &str) -> Result<(), String> {
         let subject = format!("{language} script, {} lines", code.lines().count());
-        let request = ApprovalRequest {
-            kind: "code",
-            folder: "a new temporary folder".into(),
-            subject: subject.clone(),
-            detail: code.into(),
-            prefix: None,
-        };
+        self.confirm(tool, "code", "a new temporary folder", &subject, code).await
+    }
+
+    /// Any other change that always asks (saving a skill, creating a scheduled
+    /// task); the card shows `detail` in full.
+    pub async fn confirm(&self, tool: &str, kind: &'static str, folder: &str, subject: &str, detail: &str) -> Result<(), String> {
+        let request =
+            ApprovalRequest { kind, folder: folder.into(), subject: subject.into(), detail: detail.into(), prefix: None };
         match self.ask(request).await.as_deref() {
-            Some("once" | "always") => {
-                self.record(tool, &subject, "approved once");
+            Some(answer @ ("once" | "always" | PREAPPROVED)) => {
+                self.record(tool, subject, approved_label(answer));
                 Ok(())
             }
-            answer => self.denied(tool, &subject, answer.is_none()),
+            answer => self.denied(tool, subject, answer.is_none()),
         }
     }
 

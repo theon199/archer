@@ -18,15 +18,55 @@ pub enum Error {
     Http { status: u16, message: String },
     #[error("unexpected response from server: {0}")]
     Protocol(String),
+    #[error("{url} did not answer within {secs} seconds")]
+    Timeout { url: String, secs: u64 },
+    #[error("every model endpoint failed: {0}")]
+    AllFailed(String),
+}
+
+impl Error {
+    /// Worth trying the next endpoint: unreachable, too slow, overloaded or broken.
+    fn falls_back(&self) -> bool {
+        match self {
+            Error::Connect { .. } | Error::Timeout { .. } => true,
+            Error::Http { status, .. } => *status == 429 || *status >= 500,
+            _ => false,
+        }
+    }
 }
 
 /// Where to send requests. `base_url` includes the version prefix,
-/// e.g. `http://dgx:8080/v1`.
+/// e.g. `http://dgx:8080/v1`. `api_key` may hold several keys separated by
+/// commas; on a 429 the next one is tried.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Endpoint {
     pub base_url: String,
     pub api_key: Option<String>,
     pub model: String,
+}
+
+impl Endpoint {
+    /// The keys to rotate through; empty means send no Authorization header.
+    pub fn keys(&self) -> Vec<String> {
+        self.api_key.as_deref().unwrap_or("").split([',', '\n']).map(str::trim).filter(|k| !k.is_empty()).map(String::from).collect()
+    }
+}
+
+/// Which key each base URL used last, so a key that hit its rate limit stays
+/// skipped across turns. ponytail: process-wide and never cleared; fine for
+/// a handful of endpoints.
+static KEY_CURSOR: std::sync::Mutex<Vec<(String, usize)>> = std::sync::Mutex::new(Vec::new());
+
+fn key_cursor(url: &str) -> usize {
+    KEY_CURSOR.lock().unwrap().iter().find(|(u, _)| u == url).map_or(0, |(_, i)| *i)
+}
+
+fn set_key_cursor(url: &str, i: usize) {
+    let mut c = KEY_CURSOR.lock().unwrap();
+    match c.iter_mut().find(|(u, _)| u == url) {
+        Some(e) => e.1 = i,
+        None => c.push((url.to_string(), i)),
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -150,28 +190,46 @@ pub struct FunctionDelta {
 /// Dropping the stream aborts the HTTP request, which is how a reply is cancelled.
 pub type DeltaStream = BoxStream<'static, Result<Delta>>;
 
+/// Default wait for a server to start answering (response headers, not the whole reply).
+pub const HEADER_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Talks to one endpoint, or to several in priority order (see [`ChatClient::stream_routed`]).
 #[derive(Clone)]
 pub struct ChatClient {
     http: reqwest::Client,
-    endpoint: Endpoint,
+    /// (name shown to the owner, endpoint), primary first. Never empty.
+    endpoints: Vec<(String, Endpoint)>,
+    header_timeout: Duration,
 }
 
 impl ChatClient {
     pub fn new(endpoint: Endpoint) -> Self {
+        Self::with_fallbacks(vec![("primary".into(), endpoint)])
+    }
+
+    /// `endpoints` in priority order; must not be empty.
+    pub fn with_fallbacks(endpoints: Vec<(String, Endpoint)>) -> Self {
+        assert!(!endpoints.is_empty(), "at least one endpoint");
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
             .build()
             .expect("HTTP client builds with static config");
-        Self { http, endpoint }
+        Self { http, endpoints, header_timeout: HEADER_TIMEOUT }
     }
 
+    pub fn with_header_timeout(mut self, timeout: Duration) -> Self {
+        self.header_timeout = timeout;
+        self
+    }
+
+    /// The primary endpoint.
     pub fn endpoint(&self) -> &Endpoint {
-        &self.endpoint
+        &self.endpoints[0].1
     }
 
-    /// Full reply in one response.
+    /// Full reply in one response, from the primary endpoint.
     pub async fn complete(&self, messages: &[Message]) -> Result<String> {
-        let res = self.post_chat(messages, &[], false).await?;
+        let res = self.post_chat(self.endpoint(), self.key(self.endpoint()).as_deref(), messages, &[], false).await?;
         let body: Completion = res.json().await.map_err(protocol)?;
         body.choices
             .into_iter()
@@ -183,7 +241,89 @@ impl ChatClient {
     /// Reply as Server-Sent Events, yielding non-empty deltas until `[DONE]`.
     /// `tools` may be empty.
     pub async fn stream(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<DeltaStream> {
-        let res = self.post_chat(messages, tools, true).await?;
+        Ok(self.stream_routed(messages, tools).await?.0)
+    }
+
+    /// Like [`stream`](Self::stream), but tries each endpoint in order. A 429
+    /// moves to the endpoint's next key first; a refused connection, a
+    /// timeout, a 5xx or a 429 on every key moves to the next endpoint. Other
+    /// errors (a bad request, a wrong model) are returned at once. The second
+    /// value is a notice for the owner when anything other than the primary
+    /// endpoint's current key answered.
+    pub async fn stream_routed(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<(DeltaStream, Option<String>)> {
+        let mut failures: Vec<String> = Vec::new();
+        let mut last = None;
+        for (name, ep) in &self.endpoints {
+            let keys = ep.keys();
+            let start = key_cursor(&ep.base_url) % keys.len().max(1);
+            for attempt in 0..keys.len().max(1) {
+                let index = (start + attempt) % keys.len().max(1);
+                let key = keys.get(index).map(String::as_str);
+                match self.post_chat(ep, key, messages, tools, true).await {
+                    Ok(res) => {
+                        if !keys.is_empty() {
+                            set_key_cursor(&ep.base_url, index);
+                        }
+                        let notice = (!failures.is_empty()).then(|| format!("Answered by {name} ({}) after: {}", ep.base_url, failures.join("; ")));
+                        return Ok((events(res), notice));
+                    }
+                    Err(e) if e.falls_back() => {
+                        let rate_limited = matches!(e, Error::Http { status: 429, .. });
+                        failures.push(if keys.len() > 1 && rate_limited { format!("{name} key {} rate limited", index + 1) } else { format!("{name}: {e}") });
+                        last = Some(e);
+                        if !rate_limited {
+                            break; // another key won't fix an unreachable or broken server
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Err(match (self.endpoints.len(), last) {
+            (1, Some(e)) if failures.len() == 1 => e,
+            _ => Error::AllFailed(failures.join("; ")),
+        })
+    }
+
+    /// Model ids the primary endpoint offers. Also serves as a reachability/auth check.
+    pub async fn list_models(&self) -> Result<Vec<String>> {
+        let ep = self.endpoint();
+        let url = url(ep, "models");
+        let mut req = self.http.get(&url).timeout(Duration::from_secs(10));
+        if let Some(key) = self.key(ep) {
+            req = req.bearer_auth(key);
+        }
+        let res = check(req.send().await.map_err(|source| Error::Connect { url, source })?).await?;
+        let body: ModelList = res.json().await.map_err(protocol)?;
+        Ok(body.data.into_iter().map(|m| m.id).collect())
+    }
+
+    fn key(&self, ep: &Endpoint) -> Option<String> {
+        let keys = ep.keys();
+        (!keys.is_empty()).then(|| keys[key_cursor(&ep.base_url) % keys.len()].clone())
+    }
+
+    async fn post_chat(&self, ep: &Endpoint, key: Option<&str>, messages: &[Message], tools: &[ToolSpec], stream: bool) -> Result<reqwest::Response> {
+        let url = url(ep, "chat/completions");
+        let body = ChatRequest { model: &ep.model, messages, tools, stream };
+        let mut req = self.http.post(&url).json(&body);
+        if let Some(key) = key {
+            req = req.bearer_auth(key);
+        }
+        let secs = self.header_timeout.as_secs();
+        match tokio::time::timeout(self.header_timeout, req.send()).await {
+            Err(_) => Err(Error::Timeout { url, secs }),
+            Ok(sent) => check(sent.map_err(|source| Error::Connect { url, source })?).await,
+        }
+    }
+}
+
+fn url(ep: &Endpoint, path: &str) -> String {
+    format!("{}/{path}", ep.base_url.trim_end_matches('/'))
+}
+
+/// Server-Sent Events as non-empty deltas until `[DONE]`.
+fn events(res: reqwest::Response) -> DeltaStream {
         let events = res
             .bytes_stream()
             .eventsource()
@@ -195,35 +335,7 @@ impl ChatClient {
                 };
                 stream::iter(deltas)
             });
-        Ok(events.boxed())
-    }
-
-    /// Model ids the server offers. Also serves as a reachability/auth check.
-    pub async fn list_models(&self) -> Result<Vec<String>> {
-        let url = self.url("models");
-        let req = self.authorize(self.http.get(&url)).timeout(Duration::from_secs(10));
-        let res = check(req.send().await.map_err(|source| Error::Connect { url, source })?).await?;
-        let body: ModelList = res.json().await.map_err(protocol)?;
-        Ok(body.data.into_iter().map(|m| m.id).collect())
-    }
-
-    async fn post_chat(&self, messages: &[Message], tools: &[ToolSpec], stream: bool) -> Result<reqwest::Response> {
-        let url = self.url("chat/completions");
-        let body = ChatRequest { model: &self.endpoint.model, messages, tools, stream };
-        let req = self.authorize(self.http.post(&url)).json(&body);
-        check(req.send().await.map_err(|source| Error::Connect { url, source })?).await
-    }
-
-    fn url(&self, path: &str) -> String {
-        format!("{}/{path}", self.endpoint.base_url.trim_end_matches('/'))
-    }
-
-    fn authorize(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match self.endpoint.api_key.as_deref().map(str::trim) {
-            Some(key) if !key.is_empty() => req.bearer_auth(key),
-            _ => req,
-        }
-    }
+        events.boxed()
 }
 
 /// Turn a non-2xx response into an error carrying the server's own message.

@@ -25,6 +25,13 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 - [x] Terminal pane (xterm.js on a PTY) with process tabs and `read_terminal`
 - [x] Preview pane (child webview) with `preview_open`, `preview_close`, `preview_read`
 - [x] Slash commands `/rollback`, `/diff`, `/clear`, `/new`, `/model` with autocomplete
+- [x] Subagents (`delegate_task`): isolated child chats, up to 3 at once, same approval path, cards with live status
+- [x] Scheduled tasks: Schedules page, `schedule` tool, cron and phrase parsing, one catch-up run after downtime, per-task pre-approvals, optional notification
+- [x] Skills: `SKILL.md` folders, names in the system prompt, `skill_view`, approval-gated `skill_manage`, Skills page
+- [x] Lifecycle hooks (`session_start`, `before_tool` can block, `after_tool`, `turn_end`) with timeouts
+- [x] Personas: presets, default, per-chat switcher, `/persona`, `PERSONA.md`
+- [x] Provider fallback across endpoints in priority order, API key rotation on 429, notice of which endpoint answered
+- [x] Export one or all chats as Markdown or JSONL
 
 ## To verify with real services
 
@@ -34,6 +41,8 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 - [ ] Keychain storage on each platform
 - [ ] Terminal and process tools on Windows (`cmd /C` and `taskkill /T` are untested)
 - [ ] Terminal pane, preview pane and slash commands clicked through in the running app (the PTY, checkpoint, git and execute_code logic is covered by tests; the preview webview is not)
+- [ ] Subagents, a scheduled run and a fallback endpoint against the real DGX model (covered by mock-server tests; the new pages were checked rendering with mocked data, not clicked through with the real backend)
+- [ ] OS notification for a finished scheduled run on each platform (unsigned dev builds may not show them on macOS)
 
 ## Later
 

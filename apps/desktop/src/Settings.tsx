@@ -20,8 +20,22 @@ export type SettingsView = {
   has_tavily_key: boolean
   tool_groups: [string, string][]
   notes_dir: string
+  fallback_endpoints: FallbackEndpoint[]
+  /** Ids of fallbacks with a key in the keychain. */
+  fallback_keys: string[]
+  personas: Persona[]
+  default_persona: string
+  hooks: Hook[]
+  hook_events: string[]
+  disabled_skills: string[]
+  persona_file: string
+  has_persona_file: boolean
+  skills_dir: string
 }
 export type AllowRule = { prefix: string; folder: string | null }
+export type FallbackEndpoint = { id: string; name: string; base_url: string; model: string }
+export type Persona = { name: string; prompt: string }
+export type Hook = { event: string; command: string; timeout_secs: number }
 type ConnectionReport = { models: string[]; model_found: boolean | null }
 type TestState =
   | { kind: 'idle' }
@@ -51,6 +65,12 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
   const [mcpText, setMcpText] = useState(
     Object.keys(initial.mcp_servers).length ? JSON.stringify(initial.mcp_servers, null, 2) : '',
   )
+  const [fallbacks, setFallbacks] = useState(initial.fallback_endpoints)
+  // Per fallback id: absent = keep the stored key, '' = remove it, text = replace it.
+  const [fallbackKeys, setFallbackKeys] = useState<Record<string, string>>({})
+  const [personas, setPersonas] = useState(initial.personas)
+  const [defaultPersona, setDefaultPersona] = useState(initial.default_persona)
+  const [hooks, setHooks] = useState(initial.hooks)
   const [mcp, setMcp] = useState<api.McpStatus | null>(null)
   const [test, setTest] = useState<TestState>({ kind: 'idle' })
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -88,6 +108,12 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
     denied_patterns: deniedText.split('\n').map((l) => l.trim()).filter(Boolean),
     about_me: aboutMe,
     mcp_servers: parseMcp(),
+    fallback_endpoints: fallbacks,
+    fallback_keys: fallbackKeys,
+    personas,
+    default_persona: defaultPersona,
+    hooks,
+    disabled_skills: initial.disabled_skills,
   })
 
   async function pick(list: string[], set: (l: string[]) => void, title: string) {
@@ -176,6 +202,14 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
             <small>Run Test Connection to load the server's models.</small>
           </label>
 
+          <FallbackList
+            items={fallbacks}
+            onChange={setFallbacks}
+            keys={fallbackKeys}
+            onKeys={setFallbackKeys}
+            stored={initial.fallback_keys}
+          />
+
           <label className="field">
             <span>About me</span>
             <textarea
@@ -187,6 +221,12 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
             />
             <small>Always included in the system prompt.</small>
           </label>
+
+          <PersonaList items={personas} onChange={setPersonas} defaultName={defaultPersona} onDefault={setDefaultPersona} />
+          <small className="muted small-text">
+            {initial.has_persona_file ? 'Also loading' : 'Optional: put a'} <code>PERSONA.md</code> in {initial.persona_file.replace(/[\\/]PERSONA\.md$/, '')}
+            {initial.has_persona_file ? ' into every chat.' : ' to add it to every chat.'}
+          </small>
         </section>
 
         <section className="fields tools-section">
@@ -280,6 +320,8 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
             hint="Enables web search with cited sources. Get a key at tavily.com."
           />
 
+          <HookList items={hooks} onChange={setHooks} events={initial.hook_events} />
+
           <label className="field">
             <span>MCP servers</span>
             <textarea
@@ -311,6 +353,157 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
         </footer>
       </form>
     </Panel>
+  )
+}
+
+/** Extra model endpoints tried in order when the main one fails. */
+function FallbackList(props: {
+  items: FallbackEndpoint[]
+  onChange: (f: FallbackEndpoint[]) => void
+  keys: Record<string, string>
+  onKeys: (k: Record<string, string>) => void
+  stored: string[]
+}) {
+  const { items, onChange, keys, onKeys } = props
+  const update = (i: number, patch: Partial<FallbackEndpoint>) => onChange(items.map((f, j) => (j === i ? { ...f, ...patch } : f)))
+  const move = (i: number, by: number) => {
+    const next = [...items]
+    ;[next[i], next[i + by]] = [next[i + by], next[i]]
+    onChange(next)
+  }
+  return (
+    <div className="field">
+      <span>Fallback endpoints</span>
+      {items.map((f, i) => (
+        <div key={f.id} className="stack-card">
+          <div className="row">
+            <input value={f.name} onChange={(e) => update(i, { name: e.target.value })} placeholder="Name, e.g. laptop Ollama" aria-label="Fallback name" />
+            <button type="button" className="btn ghost small-btn" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Move up">
+              ↑
+            </button>
+            <button type="button" className="btn ghost small-btn" disabled={i === items.length - 1} onClick={() => move(i, 1)} aria-label="Move down">
+              ↓
+            </button>
+            <button type="button" className="btn ghost small-btn" onClick={() => onChange(items.filter((_, j) => j !== i))}>
+              Remove
+            </button>
+          </div>
+          <input value={f.base_url} onChange={(e) => update(i, { base_url: e.target.value })} placeholder="http://laptop:11434/v1" spellCheck={false} aria-label="Fallback base URL" />
+          <input value={f.model} onChange={(e) => update(i, { model: e.target.value })} placeholder="Model (blank: same as above)" spellCheck={false} aria-label="Fallback model" />
+          <SecretField
+            label="API keys"
+            value={keys[f.id] ?? null}
+            onChange={(v) => {
+              const next = { ...keys }
+              if (v === null) delete next[f.id]
+              else next[f.id] = v
+              onKeys(next)
+            }}
+            stored={props.stored.includes(f.id)}
+            hint="Several keys? Separate them with commas; on a rate limit the next key is tried."
+          />
+        </div>
+      ))}
+      <div>
+        <button
+          type="button"
+          className="btn small-btn"
+          onClick={() => onChange([...items, { id: crypto.randomUUID(), name: '', base_url: '', model: '' }])}
+        >
+          Add fallback…
+        </button>
+      </div>
+      <small>
+        If the main endpoint refuses the connection, times out, or answers 5xx or 429, the turn is retried on these in order, and the
+        chat says which one answered. The main API key field also takes several comma-separated keys.
+      </small>
+    </div>
+  )
+}
+
+function PersonaList(props: { items: Persona[]; onChange: (p: Persona[]) => void; defaultName: string; onDefault: (n: string) => void }) {
+  const { items, onChange } = props
+  const update = (i: number, patch: Partial<Persona>) => onChange(items.map((p, j) => (j === i ? { ...p, ...patch } : p)))
+  return (
+    <div className="field">
+      <span>Personas</span>
+      {items.map((p, i) => (
+        <div key={i} className="stack-card">
+          <div className="row">
+            <input value={p.name} onChange={(e) => update(i, { name: e.target.value })} placeholder="Name" aria-label="Persona name" />
+            <button type="button" className="btn ghost small-btn" onClick={() => onChange(items.filter((_, j) => j !== i))}>
+              Remove
+            </button>
+          </div>
+          <textarea
+            className="code-input prose-input"
+            rows={2}
+            value={p.prompt}
+            onChange={(e) => update(i, { prompt: e.target.value })}
+            placeholder="How Archer should talk and work with this persona"
+            aria-label="Persona prompt"
+          />
+        </div>
+      ))}
+      <div className="row">
+        <button type="button" className="btn small-btn" onClick={() => onChange([...items, { name: '', prompt: '' }])}>
+          Add persona
+        </button>
+        <select className="folder-select" value={props.defaultName} onChange={(e) => props.onDefault(e.target.value)} aria-label="Default persona">
+          <option value="">No default persona</option>
+          {items.filter((p) => p.name.trim()).map((p) => (
+            <option key={p.name} value={p.name}>
+              Default: {p.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <small>Each chat can pick its own from the header or with /persona; new chats use the default.</small>
+    </div>
+  )
+}
+
+function HookList(props: { items: Hook[]; onChange: (h: Hook[]) => void; events: string[] }) {
+  const { items, onChange } = props
+  const update = (i: number, patch: Partial<Hook>) => onChange(items.map((h, j) => (j === i ? { ...h, ...patch } : h)))
+  return (
+    <div className="field">
+      <span>Hooks</span>
+      {items.map((h, i) => (
+        <div key={i} className="row">
+          <select className="folder-select" value={h.event} onChange={(e) => update(i, { event: e.target.value })} aria-label="Hook event">
+            {props.events.map((e) => (
+              <option key={e} value={e}>
+                {e}
+              </option>
+            ))}
+          </select>
+          <input value={h.command} onChange={(e) => update(i, { command: e.target.value })} placeholder="./check.sh" spellCheck={false} aria-label="Hook command" />
+          <input
+            type="number"
+            min={1}
+            max={600}
+            value={h.timeout_secs}
+            onChange={(e) => update(i, { timeout_secs: Number(e.target.value) || 10 })}
+            style={{ width: 70 }}
+            aria-label="Timeout in seconds"
+            title="Timeout in seconds"
+          />
+          <button type="button" className="btn ghost small-btn" onClick={() => onChange(items.filter((_, j) => j !== i))}>
+            Remove
+          </button>
+        </div>
+      ))}
+      <div>
+        <button type="button" className="btn small-btn" onClick={() => onChange([...items, { event: 'before_tool', command: '', timeout_secs: 10 }])}>
+          Add hook
+        </button>
+      </div>
+      <small>
+        Shell commands that get a JSON payload on stdin (event, chat id, tool and arguments). A <code>before_tool</code> hook that exits
+        non-zero or times out blocks the call, and its output is shown as the reason. The others only observe. Timeouts are in seconds.
+      </small>
+    </div>
   )
 }
 

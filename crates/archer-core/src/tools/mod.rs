@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::llm::ToolSpec;
 use crate::store::Store;
@@ -66,6 +66,15 @@ pub struct ToolConfig {
     pub processes: Option<Arc<terminal::ProcessManager>>,
     /// Snapshots files before this turn's first change to each.
     pub checkpoint: Option<Arc<crate::checkpoint::Checkpoint>>,
+    /// Shell commands run before and after each tool call.
+    pub hooks: Vec<crate::hooks::Hook>,
+    /// Enables `skill_view` (and `skill_manage` with a host).
+    pub skills_dir: Option<PathBuf>,
+    pub disabled_skills: Vec<String>,
+    /// Enables `delegate_task`. Left out for subagents, so they can't start their own.
+    pub subagents: Option<Arc<crate::subagents::Subagents>>,
+    /// Enables the `schedule` tool (with a store and a host).
+    pub runner: Option<Arc<dyn crate::subagents::Runner>>,
 }
 
 impl ToolConfig {
@@ -84,6 +93,10 @@ pub struct ToolOutput {
 
 pub struct Registry {
     tools: Vec<(ToolSpec, Box<dyn Tool>)>,
+    hooks: Vec<crate::hooks::Hook>,
+    store: Option<Arc<Mutex<Store>>>,
+    conversation_id: Option<i64>,
+    working_folder: Option<PathBuf>,
 }
 
 impl Registry {
@@ -104,6 +117,29 @@ impl Registry {
             settings_dir: config.settings_dir.clone(),
             checkpoint: config.checkpoint.clone(),
         });
+        if let Some(dir) = &config.skills_dir {
+            tools.push(Box::new(crate::skills::SkillView { dir: dir.clone(), disabled: config.disabled_skills.clone() }));
+            if config.host.is_some() {
+                tools.push(Box::new(crate::skills::SkillManage { dir: dir.clone(), guard: guard.clone() }));
+            }
+        }
+        if let (Some(agents), Some(id)) = (&config.subagents, config.conversation_id) {
+            tools.push(Box::new(crate::subagents::DelegateTask {
+                agents: agents.clone(),
+                parent_id: id,
+                groups: config.enabled.clone(),
+                roots: roots.clone(),
+            }));
+        }
+        if let (Some(runner), Some(store), Some(_)) = (&config.runner, &config.store, &config.host) {
+            tools.push(Box::new(crate::schedule::ScheduleTool {
+                store: store.clone(),
+                runner: runner.clone(),
+                guard: guard.clone(),
+                skills_dir: config.skills_dir.clone().unwrap_or_default(),
+                disabled_skills: config.disabled_skills.clone(),
+            }));
+        }
         if on("files") {
             tools.push(Box::new(files::ListFiles { roots: roots.clone() }));
             tools.push(Box::new(files::ReadFile { roots: roots.clone() }));
@@ -168,6 +204,10 @@ impl Registry {
         let mut seen = std::collections::HashSet::new();
         Self {
             tools: tools.into_iter().map(|t| (t.spec(), t)).filter(|(s, _)| seen.insert(s.function.name.clone())).collect(),
+            hooks: config.hooks.clone(),
+            store: config.store.clone(),
+            conversation_id: config.conversation_id,
+            working_folder: config.working_folder.clone(),
         }
     }
 
@@ -185,10 +225,26 @@ impl Registry {
             Ok(v) => v,
             Err(e) => return error(format!("arguments are not valid JSON: {e}")),
         };
-        match tool.call(args).await {
+        let cwd = self.working_folder.as_deref();
+        let payload = |event: &str| json!({ "event": event, "conversation_id": self.conversation_id, "tool": name, "arguments": args });
+        if let Err(reason) = crate::hooks::run(&self.hooks, "before_tool", &payload("before_tool"), cwd).await {
+            if let Some(store) = &self.store {
+                let _ = store.lock().unwrap().add_decision(self.conversation_id, name, &args.to_string(), &format!("blocked by hook: {reason}"));
+            }
+            return error(format!("blocked by the owner's before_tool hook: {reason}"));
+        }
+        let out = match tool.call(args.clone()).await {
             Ok(text) => ToolOutput { text: truncate(text), is_error: false },
             Err(e) => error(e),
+        };
+        if self.hooks.iter().any(|h| h.event == "after_tool") {
+            let mut p = payload("after_tool");
+            p["result"] = Value::String(out.text.chars().take(4000).collect());
+            p["is_error"] = Value::Bool(out.is_error);
+            // ponytail: after_tool hooks observe; their exit status is ignored.
+            let _ = crate::hooks::run(&self.hooks, "after_tool", &p, cwd).await;
         }
+        out
     }
 }
 

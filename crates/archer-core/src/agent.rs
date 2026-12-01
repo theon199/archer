@@ -32,6 +32,8 @@ pub enum AgentEvent {
     Question { id: String, question: Question },
     /// The chat's todo list changed.
     Todo { items: Vec<TodoItem> },
+    /// Something the owner should know about the turn, such as a fallback endpoint answering.
+    Notice { text: String },
 }
 
 /// A message to save, with the model's thinking kept alongside.
@@ -63,9 +65,14 @@ pub async fn run_agent(
     let mut cancel = pin!(cancel);
     let specs = tools.specs();
     let mut out = AgentOutcome::default();
+    let mut last_notice = None;
 
     for round in 0..MAX_ROUNDS {
         let step = stream_step(client, &history, &specs, cancel.as_mut(), &mut on_event).await;
+        if step.notice.is_some() && step.notice != last_notice {
+            on_event(AgentEvent::Notice { text: step.notice.clone().unwrap_or_default() });
+            last_notice = step.notice.clone();
+        }
         let interrupted = step.stopped || step.error.is_some();
         // A cut-off stream may hold half-formed calls; never run or save those.
         let calls = if interrupted { vec![] } else { finish_calls(step.calls, round) };
@@ -117,6 +124,7 @@ struct Step {
     calls: Vec<ToolCall>,
     error: Option<String>,
     stopped: bool,
+    notice: Option<String>,
 }
 
 async fn stream_step(
@@ -127,10 +135,13 @@ async fn stream_step(
     on_event: &mut impl FnMut(AgentEvent),
 ) -> Step {
     let mut step = Step::default();
-    let mut stream = match select(cancel.as_mut(), pin!(client.stream(history, specs))).await {
+    let mut stream = match select(cancel.as_mut(), pin!(client.stream_routed(history, specs))).await {
         Either::Left(_) => return Step { stopped: true, ..step },
         Either::Right((Err(e), _)) => return Step { error: Some(e.to_string()), ..step },
-        Either::Right((Ok(s), _)) => s,
+        Either::Right((Ok((s, notice)), _)) => {
+            step.notice = notice;
+            s
+        }
     };
     loop {
         match select(cancel.as_mut(), stream.next()).await {

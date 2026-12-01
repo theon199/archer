@@ -423,3 +423,20 @@ button, input, textarea { font: inherit; color: inherit; }
 .preview-bar .text-input { flex: 1; min-width: 0; height: 28px; font-family: var(--mono); font-size: 12px; }
 .preview-error { margin: 6px 8px; }
 .preview-slot { flex: 1; min-height: 0; background: #fff; }
+
+/* ---------- orchestration: subagents, personas, schedules, settings lists ---------- */
+.subagent { display: grid; gap: 8px; }
+.subagent-status { margin-left: auto; font-size: 12px; flex: none; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-live { display: flex; align-items: center; gap: 8px; }
+.subagent-live .tool-dot { background: var(--muted); animation: pulse 1s ease-in-out infinite; }
+.kind-chip { color: var(--fg); }
+.persona-select { max-width: 200px; font-family: inherit; }
+.conv-kind {
+  margin-right: 6px; padding: 0 4px; border-radius: 4px; border: 1px solid var(--border);
+  font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em;
+}
+.stack-card { display: grid; gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: 9px; }
+.field select:not(.folder-select) {
+  height: 32px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--fg); font: inherit;
+}

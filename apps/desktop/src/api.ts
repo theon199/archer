@@ -2,7 +2,18 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 
 export type Role = 'system' | 'user' | 'assistant' | 'tool'
 export type ToolCall = { id: string; type: string; function: { name: string; arguments: string } }
-export type Conversation = { id: number; title: string; updated_at: number; working_folder: string | null }
+export type Conversation = {
+  id: number
+  title: string
+  updated_at: number
+  working_folder: string | null
+  kind: 'chat' | 'subagent' | 'scheduled'
+  parent_id: number | null
+  tool_groups: string[] | null
+  preapproved: string[]
+  /** Null uses the default persona from Settings. */
+  persona: string | null
+}
 export type StoredMessage = {
   id: number
   role: Role
@@ -22,9 +33,11 @@ export type AgentEvent =
   /** Waits for `respond(id, answer)`: a string for single/text, a string array for multi. */
   | { type: 'question'; id: string; question: Question }
   | { type: 'todo'; items: TodoItem[] }
+  /** e.g. which fallback endpoint answered. */
+  | { type: 'notice'; text: string }
 
 export type ApprovalRequest = {
-  kind: 'command' | 'code' | 'write' | 'patch'
+  kind: 'command' | 'code' | 'write' | 'patch' | 'skill' | 'schedule'
   /** Folder the command runs in, or the file's folder. */
   folder: string
   /** The command line, or the file path. */
@@ -143,6 +156,71 @@ export const deleteMemory = (id: number) => invoke<void>('delete_memory', { id }
 export const journal = (limit?: number) => invoke<JournalEntry[]>('journal', { limit })
 export const mcpStatus = () => invoke<McpStatus>('mcp_status')
 
+export const setPersona = (conversationId: number, persona: string | null) =>
+  invoke<Conversation>('set_persona', { conversationId, persona })
+
+/** An approval or question from a background turn, answered with `respond(id, ...)`. */
+export type BackgroundPrompt = { id: string; event: AgentEvent }
+export type Subagent = {
+  id: number
+  title: string
+  status: 'running' | 'done' | 'failed' | 'stopped' | 'idle'
+  error: string | null
+  answer: string | null
+  /** What it is doing right now, while running. */
+  activity: string | null
+  prompts: BackgroundPrompt[]
+}
+export const subagentList = (parentId: number) => invoke<Subagent[]>('subagent_list', { parentId })
+export const subagentStatus = (id: number) => invoke<Subagent>('subagent_status', { id })
+export const subagentStop = (id: number) => invoke<void>('subagent_stop', { id })
+export const subagentMessage = (id: number, text: string) => invoke<string>('subagent_message', { id, text })
+export const backgroundPrompts = (conversationId: number) => invoke<BackgroundPrompt[]>('background_prompts', { conversationId })
+
+export type Schedule = {
+  /** 0 for a new task. */
+  id: number
+  name: string
+  prompt: string
+  skill: string | null
+  /** Cron expression or a phrase such as "every weekday at 8am". */
+  spec: string
+  enabled: boolean
+  /** Approval kinds that run without asking: see PREAPPROVABLE. */
+  preapproved: string[]
+  notify: boolean
+  working_folder: string | null
+  next_run: number | null
+  last_run: number | null
+  last_status: string | null
+  last_conversation_id: number | null
+  created_at: number
+}
+/** Must match `schedule::PREAPPROVABLE` in archer-core. */
+export const PREAPPROVABLE: [string, string][] = [
+  ['command', 'Run commands'],
+  ['code', 'Run scripts'],
+  ['write', 'Write files'],
+  ['patch', 'Edit files'],
+]
+export const listSchedules = () => invoke<Schedule[]>('list_schedules')
+export const saveSchedule = (task: Schedule) => invoke<Schedule>('save_schedule', { task })
+export const deleteSchedule = (id: number) => invoke<void>('delete_schedule', { id })
+export const runScheduleNow = (id: number) => invoke<void>('run_schedule_now', { id })
+/** Next three run times (epoch ms), or rejects with why the schedule is not valid. */
+export const previewSchedule = (spec: string) => invoke<number[]>('preview_schedule', { spec })
+
+export type Skill = { name: string; description: string; body: string; enabled: boolean; files: string[]; text: string }
+export const listSkills = () => invoke<Skill[]>('list_skills')
+/** Saves a whole SKILL.md; `previous` renames the folder when the name changed. Resolves to the name. */
+export const saveSkill = (text: string, previous: string | null) => invoke<string>('save_skill', { text, previous })
+export const deleteSkill = (name: string) => invoke<void>('delete_skill', { name })
+export const setSkillEnabled = (name: string, enabled: boolean) => invoke<void>('set_skill_enabled', { name, enabled })
+
+/** Writes one chat, or all when `conversationId` is null. Resolves to the number of chats written. */
+export const exportChats = (conversationId: number | null, format: 'markdown' | 'jsonl', path: string) =>
+  invoke<number>('export_chats', { conversationId, format, path })
+
 /** Human label and the argument worth showing, per tool. MCP tools are `server__tool`. */
 const TOOL_LABELS: Record<string, [string, string]> = {
   read_file: ['Read', 'path'],
@@ -168,6 +246,10 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   preview_open: ['Opened preview', 'target'],
   preview_close: ['Closed preview', ''],
   preview_read: ['Read preview', ''],
+  delegate_task: ['Subagent', 'action'],
+  schedule: ['Schedule', 'action'],
+  skill_view: ['Loaded skill', 'name'],
+  skill_manage: ['Saved skill', 'name'],
 }
 
 /** Must match `parse_refs` in archer-core context.rs: whitespace-separated tokens starting with `@`, trailing

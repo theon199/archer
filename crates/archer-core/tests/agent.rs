@@ -179,3 +179,30 @@ async fn writes_and_commands_need_approval_and_are_journaled() {
     assert_eq!(decisions, ["refused by deny list: rm -rf /", "approved once", "approved once", "approved once", "denied"]);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn before_tool_hook_blocks_a_call() {
+    use archer_core::hooks::Hook;
+    let dir = std::env::temp_dir().join(format!("archer-hook-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "secret plans").unwrap();
+    let hook = |command: &str| Hook { event: "before_tool".into(), command: command.into(), timeout_secs: 5 };
+    let config = |hooks: Vec<Hook>| ToolConfig {
+        enabled: vec!["files".into()],
+        approved_folders: vec![dir.clone()],
+        hooks,
+        ..Default::default()
+    };
+    let args = json!({"path": dir.join("a.txt")}).to_string();
+    // The hook sees the call as JSON on stdin and refuses reads of a.txt.
+    let blocking = Registry::new(&config(vec![hook("if grep -q a.txt; then echo 'a.txt is off limits' >&2; exit 1; fi")]), vec![]);
+    let out = blocking.call("read_file", &args).await;
+    assert!(out.is_error);
+    assert!(out.text.contains("a.txt is off limits"), "{}", out.text);
+    let passing = Registry::new(&config(vec![hook("cat > /dev/null")]), vec![]);
+    let out = passing.call("read_file", &args).await;
+    assert_eq!((out.is_error, out.text.as_str()), (false, "secret plans"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

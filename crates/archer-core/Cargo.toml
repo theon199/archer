@@ -6,6 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 eventsource-stream = "0.2.3"
 futures-util = "0.3.34"
 html2text = "0.17.4"

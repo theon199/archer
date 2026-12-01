@@ -18,6 +18,13 @@ type Props = {
   onNewChat: (folder: string | null) => void
   /** `/model <name>` saved a new model. */
   onModelChange: (model: string) => void
+  /** The opened conversation, when it already exists: kind and persona. */
+  conversation: api.Conversation | null
+  /** Persona names from Settings, and the default one ('' for none). */
+  personas: string[]
+  defaultPersona: string
+  /** Opens another conversation, such as a subagent's own chat. */
+  onOpenChat: (id: number) => void
 }
 
 /** Composer commands, shown in the `/` menu. */
@@ -27,6 +34,7 @@ const SLASH_COMMANDS: [string, string][] = [
   ['/clear', 'Start a fresh chat in the same folder'],
   ['/new', 'Start a new chat'],
   ['/model', 'Switch the model'],
+  ['/persona', "Switch this chat's persona"],
 ]
 
 /** Live (unsaved) messages get negative ids until the turn ends. */
@@ -57,6 +65,8 @@ function applyEvent(msgs: api.StoredMessage[], e: api.AgentEvent, nextId: () => 
       return withLast((m) => ({ ...m, tool_calls: [...m.tool_calls, e.call] }))
     case 'tool_result':
       return [...msgs, { ...blank(), role: 'tool', content: e.output, tool_call_id: e.id }]
+    case 'notice':
+      return msgs // shown above the composer
     default:
       return msgs // prompts and todos live outside the message list
   }
@@ -76,7 +86,12 @@ function removeRef(draft: string, ref: string) {
 }
 
 export default function Chat(props: Props) {
-  const { initialId, initialFolder, folders, model, onCreated, onActivity, onFolderChange, onNewChat, onModelChange } = props
+  const { initialId, initialFolder, folders, model, onCreated, onActivity, onFolderChange, onNewChat, onModelChange, onOpenChat } = props
+  const kind = props.conversation?.kind ?? 'chat'
+  // null = the default persona from Settings.
+  const [persona, setPersonaState] = useState<string | null>(props.conversation?.persona ?? null)
+  const savedPersona = props.conversation?.persona ?? null
+  useEffect(() => setPersonaState(savedPersona), [savedPersona])
   const [conversationId, setConversationId] = useState(initialId)
   const [messages, setMessages] = useState<api.StoredMessage[]>([])
   const [requestId, setRequestId] = useState<string | null>(null)
@@ -94,6 +109,10 @@ export default function Chat(props: Props) {
   const [git, setGit] = useState<api.GitSummary | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [diff, setDiff] = useState<string | null>(null)
+  const [children, setChildren] = useState<api.Subagent[]>([])
+  // For a subagent's own chat: its live status and prompts.
+  const [self, setSelf] = useState<api.Subagent | null>(null)
+  const selfRunning = self?.status === 'running'
 
   const loadTurns = (id: number | null) => {
     if (id !== null) api.listCheckpoints(id).then(setTurns, () => {})
@@ -117,6 +136,36 @@ export default function Chat(props: Props) {
     loadTurns(initialId)
   }, [initialId])
 
+  // Subagents this chat started: poll while any runs (or this chat's turn could start one).
+  const anyChildRunning = children.some((c) => c.status === 'running')
+  useEffect(() => {
+    if (conversationId === null || kind !== 'chat') return
+    const load = () => api.subagentList(conversationId).then(setChildren, () => {})
+    load()
+    if (!anyChildRunning && requestId === null) return
+    const t = setInterval(load, 1500)
+    return () => clearInterval(t)
+  }, [conversationId, kind, anyChildRunning, requestId])
+
+  // A subagent's own chat follows the agent running in the background.
+  useEffect(() => {
+    if (conversationId === null || kind !== 'subagent') return
+    const load = () =>
+      api.subagentStatus(conversationId).then((s) => {
+        setSelf((prev) => {
+          if (prev?.status === 'running' && s.status !== 'running') {
+            api.getMessages(conversationId).then(setMessages, () => {})
+            onActivity()
+          }
+          return s
+        })
+      }, () => {})
+    load()
+    if (!selfRunning) return
+    const t = setInterval(load, 1500)
+    return () => clearInterval(t)
+  }, [conversationId, kind, selfRunning, onActivity])
+
   useEffect(() => {
     if (!folder) return setContextFiles([])
     api.contextFiles(folder).then(setContextFiles, () => setContextFiles([]))
@@ -135,6 +184,8 @@ export default function Chat(props: Props) {
 
   function answer(id: string, value: unknown) {
     setPrompts((p) => p.filter((x) => x.id !== id))
+    setChildren((cs) => cs.map((c) => ({ ...c, prompts: c.prompts.filter((p) => p.id !== id) })))
+    setSelf((s) => s && { ...s, prompts: s.prompts.filter((p) => p.id !== id) })
     api.respond(id, value).catch((e) => setError(String(e)))
   }
 
@@ -187,6 +238,7 @@ export default function Chat(props: Props) {
         if (e.type === 'approval') return setPrompts((p) => [...p, { id: e.id, type: 'approval', request: e.request }])
         if (e.type === 'question') return setPrompts((p) => [...p, { id: e.id, type: 'question', question: e.question }])
         if (e.type === 'todo') return setTodos(e.items)
+        if (e.type === 'notice') return setNotice(e.text)
         queue.push(e)
         frame ||= requestAnimationFrame(flush)
       })
@@ -244,15 +296,28 @@ export default function Chat(props: Props) {
         onModelChange(arg)
         setNotice(`Now using ${arg}.`)
         break
+      case '/persona': {
+        if (!arg) throw new Error(`Type /persona and a name: ${[...props.personas, 'default'].join(', ')}.`)
+        const name = arg === 'default' ? null : props.personas.find((p) => p.toLowerCase() === arg.toLowerCase())
+        if (name === undefined) throw new Error(`No persona named "${arg}".`)
+        await changePersona(name)
+        setNotice(name ? `Persona: ${name}.` : 'Back to the default persona.')
+        break
+      }
       default:
         return false
     }
     return true
   }
 
+  async function changePersona(name: string | null) {
+    setPersonaState(name)
+    if (conversationId !== null) await api.setPersona(conversationId, name)
+  }
+
   async function send() {
     const text = draft.trim()
-    if (!text || requestId) return
+    if (!text || requestId || selfRunning) return
     setError(null)
     setNotice(null)
     if (text.startsWith('/') && !text.includes('\n')) {
@@ -263,6 +328,18 @@ export default function Chat(props: Props) {
         return setError(e instanceof Error ? e.message : String(e))
       }
     }
+    if (kind === 'subagent' && conversationId !== null) {
+      // The subagent's own runner answers, so the three-at-once limit and its tools still apply.
+      try {
+        await api.subagentMessage(conversationId, text)
+        setDraft('')
+        setMessages(await api.getMessages(conversationId))
+        setSelf(await api.subagentStatus(conversationId))
+      } catch (e) {
+        setError(String(e))
+      }
+      return
+    }
     try {
       const sent = await api.sendMessage(conversationId, text, folder)
       setDraft('')
@@ -270,6 +347,7 @@ export default function Chat(props: Props) {
       if (conversationId === null) {
         setConversationId(sent.conversation.id)
         onCreated(sent.conversation)
+        if (persona !== null) await api.setPersona(sent.conversation.id, persona)
       }
       await runTurn(sent.conversation.id, false)
     } catch (e) {
@@ -288,7 +366,7 @@ export default function Chat(props: Props) {
   }
 
   const complete = useCompletion(draft, input, folder)
-  const slash = useSlash(draft)
+  const slash = useSlash(draft, props.personas)
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (slash.items.length > 0) {
@@ -297,7 +375,7 @@ export default function Chat(props: Props) {
       if (typeof pick === 'string') {
         e.preventDefault()
         // Commands with an argument wait for it; the rest run at once.
-        if (pick === '/model') return setDraft('/model ')
+        if (pick === '/model' || pick === '/persona') return setDraft(`${pick} `)
         setDraft(pick)
         return void runCommand(pick).then(
           () => setDraft(''),
@@ -312,10 +390,10 @@ export default function Chat(props: Props) {
     }
   }
 
-  const busy = requestId !== null
+  const busy = requestId !== null || selfRunning
   const last = messages.at(-1)
   const streamingText = last && isPending(last) && last.role === 'assistant' && (last.content || last.reasoning)
-  const canRegenerate = !busy && conversationId !== null && last !== undefined
+  const canRegenerate = !busy && conversationId !== null && last !== undefined && kind !== 'subagent'
   const refs = api.parseRefs(draft)
   const folderChoices = folder && !folders.includes(folder) ? [folder, ...folders] : folders
 
@@ -355,6 +433,23 @@ export default function Chat(props: Props) {
             </option>
           ))}
         </select>
+        {kind !== 'chat' && <span className="chip kind-chip">{kind === 'subagent' ? 'Subagent' : 'Scheduled'}</span>}
+        {props.personas.length > 0 && (
+          <select
+            className="folder-select persona-select"
+            value={persona ?? ''}
+            onChange={(e) => void changePersona(e.target.value || null).catch((err) => setError(String(err)))}
+            disabled={busy}
+            aria-label="Persona"
+          >
+            <option value="">{props.defaultPersona ? `Default (${props.defaultPersona})` : 'No persona'}</option>
+            {props.personas.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        )}
         {git && (
           <span className="git-chip" title={`${git.dirty} changed file${git.dirty === 1 ? '' : 's'}${git.ahead || git.behind ? `, ${git.ahead} ahead, ${git.behind} behind` : ''}`}>
             <span aria-hidden>⎇</span> {git.branch ?? 'detached'}
@@ -388,6 +483,20 @@ export default function Chat(props: Props) {
             </div>
           )}
           {thread}
+          {children.map((c) => (
+            <SubagentCard key={c.id} agent={c} onOpen={() => onOpenChat(c.id)} onAnswer={answer} />
+          ))}
+          {self?.status === 'running' && (
+            <div className="subagent-live muted small-text">
+              <span className="tool-dot" aria-hidden /> {self.activity ?? 'Working'}…
+              <button className="btn ghost small-btn" onClick={() => void api.subagentStop(self.id).catch((e) => setError(String(e)))}>
+                Stop
+              </button>
+            </div>
+          )}
+          {self?.prompts.map((p) => (
+            <BackgroundPromptCard key={p.id} prompt={p} onAnswer={answer} />
+          ))}
           {prompts.map((p) =>
             p.type === 'approval' ? (
               <ApprovalCard key={p.id} request={p.request} onAnswer={(v) => answer(p.id, v)} />
@@ -434,7 +543,7 @@ export default function Chat(props: Props) {
                     className={i === slash.index ? 'active' : ''}
                     onMouseDown={(e) => {
                       e.preventDefault()
-                      if (cmd === '/model') return setDraft('/model ')
+                      if (cmd === '/model' || cmd === '/persona') return setDraft(`${cmd} `)
                       void runCommand(cmd).then(() => setDraft(''), (err) => setError(String(err)))
                     }}
                   >
@@ -491,7 +600,11 @@ export default function Chat(props: Props) {
           />
         </div>
         {busy ? (
-          <button type="button" className="btn" onClick={() => api.stopGeneration(requestId)}>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => (requestId ? api.stopGeneration(requestId) : self && api.subagentStop(self.id))}
+          >
             Stop
           </button>
         ) : (
@@ -568,10 +681,11 @@ function FilesChanged({ turn, busy, onRollback }: { turn: api.TurnSummary; busy:
 }
 
 /** The `/` command menu: command names, then model names after `/model `. */
-function useSlash(draft: string) {
+function useSlash(draft: string, personas: string[]) {
   const [index, setIndex] = useState(0)
   const [models, setModels] = useState<string[] | null>(null)
   const wantsModels = draft.startsWith('/model ')
+  const wantsPersona = draft.startsWith('/persona ')
   useEffect(() => {
     if (wantsModels && models === null) api.listModels().then(setModels, () => setModels([]))
   }, [wantsModels, models])
@@ -580,6 +694,9 @@ function useSlash(draft: string) {
   if (wantsModels) {
     const typed = draft.slice(7).trim().toLowerCase()
     items = (models ?? []).filter((m) => m.toLowerCase().includes(typed)).slice(0, 20).map((m) => [`/model ${m}`, ''])
+  } else if (wantsPersona) {
+    const typed = draft.slice(9).trim().toLowerCase()
+    items = [...personas, 'default'].filter((p) => p.toLowerCase().includes(typed)).map((p) => [`/persona ${p}`, ''])
   } else if (/^\/\S*$/.test(draft)) {
     items = SLASH_COMMANDS.filter(([c]) => c.startsWith(draft))
   }
@@ -766,7 +883,66 @@ function TodoList({ items }: { items: api.TodoItem[] }) {
   )
 }
 
-const APPROVAL_TITLES = { command: 'Run command?', code: 'Run script?', write: 'Write file?', patch: 'Edit file?' }
+const APPROVAL_TITLES = {
+  command: 'Run command?',
+  code: 'Run script?',
+  write: 'Write file?',
+  patch: 'Edit file?',
+  skill: 'Save skill?',
+  schedule: 'Save scheduled task?',
+}
+
+/** An approval or question from a turn running in the background. */
+function BackgroundPromptCard({ prompt, onAnswer }: { prompt: api.BackgroundPrompt; onAnswer: (id: string, v: unknown) => void }) {
+  const e = prompt.event
+  if (e.type === 'approval') return <ApprovalCard request={e.request} onAnswer={(v) => onAnswer(prompt.id, v)} />
+  if (e.type === 'question') return <QuestionCard question={e.question} onAnswer={(v) => onAnswer(prompt.id, v)} />
+  return null
+}
+
+const STATUS_LABELS: Record<api.Subagent['status'], string> = {
+  running: 'Running',
+  done: 'Done',
+  failed: 'Failed',
+  stopped: 'Stopped',
+  idle: 'Finished earlier',
+}
+
+/** One subagent this chat started: live status, its prompts, and its answer. */
+function SubagentCard({ agent: a, onOpen, onAnswer }: { agent: api.Subagent; onOpen: () => void; onAnswer: (id: string, v: unknown) => void }) {
+  const state = a.status === 'running' ? 'running' : a.status === 'failed' ? 'failed' : a.status === 'stopped' ? 'stopped' : 'done'
+  return (
+    <div className="subagent">
+      <details className={`tool-call ${state}`} open={a.prompts.length > 0 || undefined}>
+        <summary>
+          <span className="tool-dot" aria-hidden />
+          <span className="tool-label">Subagent</span>
+          <span className="tool-subject" title={a.title}>
+            {a.title}
+          </span>
+          <span className="subagent-status muted">{a.status === 'running' ? (a.activity ?? 'Running') : STATUS_LABELS[a.status]}</span>
+        </summary>
+        <div className="tool-body">
+          {a.error && <div className="turn-error">{a.error}</div>}
+          {a.answer ? <Markdown text={a.answer} /> : <p className="muted small-text">No answer yet.</p>}
+          <div className="prompt-actions">
+            <button className="btn small-btn" onClick={onOpen}>
+              Open as chat
+            </button>
+            {a.status === 'running' && (
+              <button className="btn ghost small-btn" onClick={() => void api.subagentStop(a.id)}>
+                Stop
+              </button>
+            )}
+          </div>
+        </div>
+      </details>
+      {a.prompts.map((p) => (
+        <BackgroundPromptCard key={p.id} prompt={p} onAnswer={onAnswer} />
+      ))}
+    </div>
+  )
+}
 
 function ApprovalCard({ request, onAnswer }: { request: api.ApprovalRequest; onAnswer: (v: string) => void }) {
   return (

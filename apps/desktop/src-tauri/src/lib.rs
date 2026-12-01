@@ -1,3 +1,4 @@
+mod background;
 mod chat;
 mod mcp;
 mod pane;
@@ -25,6 +26,13 @@ struct SettingsView {
     /// Every tool group, for the toggles: (id, label).
     tool_groups: &'static [(&'static str, &'static str)],
     notes_dir: PathBuf,
+    /// Ids of fallback endpoints that have a key stored.
+    fallback_keys: Vec<String>,
+    hook_events: &'static [&'static str],
+    /// Where an optional `PERSONA.md` is read from, and whether it exists.
+    persona_file: PathBuf,
+    has_persona_file: bool,
+    skills_dir: PathBuf,
 }
 
 /// `api_key`: absent keeps the stored key, empty string removes it.
@@ -36,6 +44,9 @@ struct SettingsInput {
     /// Same convention as `api_key`.
     #[serde(default)]
     tavily_key: Option<String>,
+    /// Fallback endpoint id to key; same convention as `api_key` per entry.
+    #[serde(default)]
+    fallback_keys: HashMap<String, String>,
 }
 
 #[derive(Serialize)]
@@ -49,17 +60,33 @@ pub(crate) fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
     app.path().app_config_dir().map_err(|e| e.to_string())
 }
 
+pub(crate) fn skills_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("skills"))
+}
+
 pub(crate) fn notes_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("notes"))
 }
 
 fn view(app: &AppHandle, settings: Settings) -> Result<SettingsView, String> {
+    let mut fallback_keys = Vec::new();
+    for f in &settings.fallback_endpoints {
+        if config::load_endpoint_key(&f.id)?.is_some() {
+            fallback_keys.push(f.id.clone());
+        }
+    }
+    let persona_file = config_dir(app)?.join("PERSONA.md");
     Ok(SettingsView {
         settings,
         has_api_key: config::load_api_key()?.is_some(),
         has_tavily_key: config::load_tavily_key()?.is_some(),
         tool_groups: GROUPS,
         notes_dir: notes_dir(app)?,
+        fallback_keys,
+        hook_events: archer_core::hooks::EVENTS,
+        has_persona_file: persona_file.is_file(),
+        persona_file,
+        skills_dir: skills_dir(app)?,
     })
 }
 
@@ -77,6 +104,16 @@ fn save_settings(app: AppHandle, input: SettingsInput) -> Result<SettingsView, S
     }
     if let Some(key) = &input.tavily_key {
         config::store_tavily_key(key)?;
+    }
+    for (id, key) in &input.fallback_keys {
+        if settings.fallback_endpoints.iter().any(|f| f.id == *id) {
+            config::store_endpoint_key(id, key)?;
+        }
+    }
+    // Keys of removed fallbacks don't linger in the keychain.
+    let old = Settings::load(&config_dir(&app)?).unwrap_or_default();
+    for f in old.fallback_endpoints.iter().filter(|f| !settings.fallback_endpoints.iter().any(|n| n.id == f.id)) {
+        let _ = config::store_endpoint_key(&f.id, "");
     }
     settings.save(&config_dir(&app)?).map_err(|e| format!("could not save settings: {e}"))?;
     mcp::apply(&app, settings.enabled_tools.iter().any(|t| t == "mcp"), &settings.mcp_servers);
@@ -101,6 +138,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -109,13 +147,19 @@ pub fn run() {
             archer_core::checkpoint::prune(&checkpoints, archer_core::checkpoint::MAX_AGE);
             app.manage(Arc::new(pane::Panes::default()));
             app.manage(preview::PreviewState::default());
+            let store = Arc::new(Mutex::new(store));
             app.manage(chat::ChatState {
                 checkpoints,
-                store: Arc::new(Mutex::new(store)),
+                store: store.clone(),
                 active: Mutex::new(HashMap::new()),
                 pending: Default::default(),
                 processes: Arc::new(ProcessManager::default()),
+                prompts: Default::default(),
+                activity: Default::default(),
             });
+            let runner = Arc::new(background::DesktopRunner { app: app.handle().clone() });
+            app.manage(archer_core::subagents::Subagents::new(store, runner));
+            background::start_scheduler(app.handle().clone());
             app.manage(mcp::McpState::default());
             // A broken settings file shouldn't stop the app; Settings will show the error.
             if let Ok(settings) = Settings::load(&config_dir(app.handle())?) {
@@ -165,6 +209,22 @@ pub fn run() {
             preview::preview_reload,
             preview::preview_bounds,
             mcp::mcp_status,
+            chat::set_persona,
+            background::subagent_list,
+            background::subagent_status,
+            background::subagent_stop,
+            background::subagent_message,
+            background::background_prompts,
+            background::list_schedules,
+            background::save_schedule,
+            background::delete_schedule,
+            background::run_schedule_now,
+            background::preview_schedule,
+            background::list_skills,
+            background::save_skill,
+            background::delete_skill,
+            background::set_skill_enabled,
+            background::export_chats,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Archer")
