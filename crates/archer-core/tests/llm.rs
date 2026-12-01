@@ -1,4 +1,4 @@
-use archer_core::llm::{ChatClient, Delta, Endpoint, Error, Message};
+use archer_core::llm::{ChatClient, Delta, Endpoint, Error, FunctionDelta, Message, ToolCallDelta, ToolSpec};
 use futures_util::StreamExt;
 use serde_json::json;
 use wiremock::matchers::{body_partial_json, header, method, path};
@@ -75,7 +75,7 @@ async fn stream_yields_reasoning_then_content_and_stops_at_done() {
         .await;
 
     let deltas: Vec<Delta> = client(&server, None)
-        .stream(&[Message::user("hi")])
+        .stream(&[Message::user("hi")], &[])
         .await
         .unwrap()
         .map(Result::unwrap)
@@ -95,7 +95,7 @@ async fn stream_surfaces_malformed_chunk() {
         .mount(&server)
         .await;
 
-    let mut s = client(&server, None).stream(&[Message::user("hi")]).await.unwrap();
+    let mut s = client(&server, None).stream(&[Message::user("hi")], &[]).await.unwrap();
     assert!(matches!(s.next().await, Some(Err(Error::Protocol(_)))));
 }
 
@@ -130,4 +130,59 @@ async fn unreachable_server_is_a_connect_error() {
         model: "m".into(),
     });
     assert!(matches!(c.list_models().await, Err(Error::Connect { .. })));
+}
+
+#[tokio::test]
+async fn stream_sends_tools_and_yields_tool_call_fragments() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(json!({
+            "tools": [{"type": "function", "function": {"name": "read_file", "description": "d", "parameters": {"type": "object"}}}]
+        })))
+        .respond_with(sse(&[
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"read_file","arguments":""}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}}]}"#,
+            "[DONE]",
+        ]))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let tools = [ToolSpec::function("read_file", "d", json!({"type": "object"}))];
+    let deltas: Vec<Delta> = client(&server, None)
+        .stream(&[Message::user("hi")], &tools)
+        .await
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+        .await;
+    assert_eq!(
+        deltas,
+        [
+            Delta::ToolCall(ToolCallDelta {
+                index: Some(0),
+                id: Some("c1".into()),
+                function: FunctionDelta { name: Some("read_file".into()), arguments: Some("".into()) },
+            }),
+            Delta::ToolCall(ToolCallDelta {
+                index: Some(0),
+                id: None,
+                function: FunctionDelta { name: None, arguments: Some("{}".into()) },
+            }),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn request_without_tools_omits_the_field() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(|req: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            assert!(body.get("tools").is_none(), "empty tools must be omitted: {body}");
+            ResponseTemplate::new(200).set_body_json(json!({"choices": [{"message": {"content": "ok"}}]}))
+        })
+        .mount(&server)
+        .await;
+    assert_eq!(client(&server, None).complete(&[Message::user("hi")]).await.unwrap(), "ok");
 }

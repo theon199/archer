@@ -2,12 +2,13 @@
 //! the caller chooses; the API key lives in the OS credential store
 //! (macOS Keychain, Windows Credential Manager, Linux Secret Service).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use serde::{Deserialize, Serialize};
 
 use crate::llm::Endpoint;
+use crate::tools::{GROUPS, ToolConfig};
 
 const FILE: &str = "settings.json";
 const KEYRING_SERVICE: &str = "dev.archer.desktop";
@@ -18,11 +19,21 @@ const KEYRING_USER: &str = "api-key";
 pub struct Settings {
     pub base_url: String,
     pub model: String,
+    /// Tool group ids the model may use (see `tools::GROUPS`).
+    pub enabled_tools: Vec<String>,
+    /// Folders the file tools may read.
+    pub approved_folders: Vec<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { base_url: "http://localhost:8080/v1".into(), model: String::new() }
+        Self {
+            base_url: "http://localhost:8080/v1".into(),
+            model: String::new(),
+            // File tools are inert until a folder is approved, so all groups start on.
+            enabled_tools: GROUPS.iter().map(|(id, _)| id.to_string()).collect(),
+            approved_folders: Vec::new(),
+        }
     }
 }
 
@@ -49,11 +60,19 @@ impl Settings {
     pub fn normalized(mut self) -> Result<Self, String> {
         self.base_url = self.base_url.trim().trim_end_matches('/').to_string();
         self.model = self.model.trim().to_string();
+        self.enabled_tools.retain(|t| GROUPS.iter().any(|(id, _)| id == t));
+        self.enabled_tools.dedup();
+        let mut seen = std::collections::HashSet::new();
+        self.approved_folders.retain(|f| seen.insert(f.clone()));
         let url = reqwest::Url::parse(&self.base_url).map_err(|e| format!("Base URL is not valid: {e}"))?;
         if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
             return Err("Base URL must start with http:// or https:// and include a host".into());
         }
         Ok(self)
+    }
+
+    pub fn tool_config(&self, notes_dir: PathBuf) -> ToolConfig {
+        ToolConfig { enabled: self.enabled_tools.clone(), approved_folders: self.approved_folders.clone(), notes_dir }
     }
 
     pub fn endpoint(&self, api_key: Option<String>) -> Endpoint {
@@ -98,7 +117,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(Settings::load(&dir).unwrap(), Settings::default());
 
-        let s = Settings { base_url: "http://dgx:8080/v1".into(), model: "qwen".into() };
+        let s = Settings { base_url: "http://dgx:8080/v1".into(), model: "qwen".into(), ..Settings::default() };
         s.save(&dir).unwrap();
         assert_eq!(Settings::load(&dir).unwrap(), s);
         fs::remove_dir_all(&dir).unwrap();
@@ -106,11 +125,19 @@ mod tests {
 
     #[test]
     fn normalized_trims_and_rejects_bad_urls() {
-        let s = Settings { base_url: "  http://dgx:8080/v1/ ".into(), model: " m ".into() }.normalized().unwrap();
+        let s = Settings {
+            base_url: "  http://dgx:8080/v1/ ".into(),
+            model: " m ".into(),
+            enabled_tools: vec!["web".into(), "bogus".into()],
+            ..Settings::default()
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(s.enabled_tools, ["web"]);
         assert_eq!((s.base_url.as_str(), s.model.as_str()), ("http://dgx:8080/v1", "m"));
 
         for bad in ["", "dgx:8080", "ftp://dgx/v1", "http://"] {
-            let s = Settings { base_url: bad.into(), model: String::new() };
+            let s = Settings { base_url: bad.into(), ..Settings::default() };
             assert!(s.normalized().is_err(), "accepted {bad:?}");
         }
     }

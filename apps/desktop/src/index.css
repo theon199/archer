@@ -142,6 +142,30 @@ button, input, textarea { font: inherit; color: inherit; }
 .composer textarea:focus { outline: none; border-color: var(--accent); }
 .composer .btn { height: 40px; border-radius: 10px; }
 
+/* ---------- tool calls ---------- */
+.tool-calls { display: grid; gap: 6px; margin-top: 8px; }
+.msg.tools-only { margin-top: -14px; }
+.markdown + .tool-calls { margin-top: 12px; }
+.tool-call { border: 1px solid var(--border); border-radius: 9px; font-size: 13px; background: var(--surface); }
+.tool-call summary {
+  display: flex; align-items: center; gap: 8px; padding: 7px 10px; cursor: pointer; user-select: none;
+  list-style: none; min-width: 0;
+}
+.tool-call summary::-webkit-details-marker { display: none; }
+.tool-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex: none; }
+.tool-call.running .tool-dot { background: var(--muted); animation: pulse 1s ease-in-out infinite; }
+.tool-call.failed .tool-dot { background: var(--error); }
+.tool-call.stopped .tool-dot { background: var(--warn); }
+.tool-label { font-weight: 500; flex: none; }
+.tool-subject { color: var(--muted); font-family: var(--mono); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tool-flag { margin-left: auto; color: var(--error); font-size: 12px; flex: none; }
+.tool-body { padding: 0 10px 10px; display: grid; gap: 4px; }
+.tool-section { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; margin-top: 4px; }
+.tool-body pre {
+  margin: 0; padding: 8px 10px; border-radius: 7px; background: var(--code-bg); font-family: var(--mono); font-size: 12px;
+  line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow-y: auto;
+}
+
 /* ---------- markdown ---------- */
 .markdown { line-height: 1.65; overflow-wrap: anywhere; }
 .markdown > :first-child { margin-top: 0; }
@@ -199,6 +223,15 @@ button, input, textarea { font: inherit; color: inherit; }
 }
 .field input:focus { outline: none; border-color: var(--accent); }
 .row { display: flex; gap: 8px; }
+.tools-section { border-top: 1px solid var(--border); padding-top: 16px; }
+.toggle { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.toggle input { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
+.folder-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.folder-list li {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 4px 4px 4px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border);
+}
+.folder-list li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
 .panel-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px 16px; }
 
 .status { margin: 0 16px; font-size: 13px; overflow-wrap: anywhere; }
@@ -210,7 +243,7 @@ button, input, textarea { font: inherit; color: inherit; }
 @keyframes rise { from { opacity: 0; transform: translateY(6px) scale(0.98); } }
 @keyframes pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) {
-  .overlay, .panel, .msg, .typing { animation: none; }
+  .overlay, .panel, .msg, .typing, .tool-call.running .tool-dot { animation: none; }
 }
 
 /* Narrow windows: sidebar collapses away; ponytail: add a toggle when it's missed. */

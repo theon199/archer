@@ -1,8 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import * as api from './api.ts'
 import Markdown from './Markdown.tsx'
-
-type UiMessage = api.StoredMessage & { streaming?: boolean }
 
 type Props = {
   /** Conversation to open; null starts a new one. */
@@ -12,17 +10,47 @@ type Props = {
   onActivity: () => void
 }
 
-const PENDING_ID = -1
+/** Live (unsaved) messages get negative ids until the turn ends. */
+const isPending = (m: api.StoredMessage) => m.id < 0
+
+/** Folds one agent event into the message list, mirroring how the backend saves it. */
+function applyEvent(msgs: api.StoredMessage[], e: api.AgentEvent, nextId: () => number): api.StoredMessage[] {
+  const last = msgs.at(-1)
+  const openAssistant = last && isPending(last) && last.role === 'assistant' ? last : null
+  const blank = (): api.StoredMessage => ({
+    id: nextId(),
+    role: 'assistant',
+    content: '',
+    reasoning: '',
+    tool_calls: [],
+    tool_call_id: null,
+    created_at: Date.now(),
+  })
+  const withLast = (f: (m: api.StoredMessage) => api.StoredMessage) =>
+    openAssistant ? [...msgs.slice(0, -1), f(openAssistant)] : [...msgs, f(blank())]
+
+  switch (e.type) {
+    case 'content':
+      return withLast((m) => ({ ...m, content: m.content + e.text }))
+    case 'reasoning':
+      return withLast((m) => ({ ...m, reasoning: m.reasoning + e.text }))
+    case 'tool_call':
+      return withLast((m) => ({ ...m, tool_calls: [...m.tool_calls, e.call] }))
+    case 'tool_result':
+      return [...msgs, { ...blank(), role: 'tool', content: e.output, tool_call_id: e.id }]
+  }
+}
 
 export default function Chat({ initialId, model, onCreated, onActivity }: Props) {
   const [conversationId, setConversationId] = useState(initialId)
-  const [messages, setMessages] = useState<UiMessage[]>([])
+  const [messages, setMessages] = useState<api.StoredMessage[]>([])
   const [requestId, setRequestId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const scroller = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
   const input = useRef<HTMLTextAreaElement>(null)
+  const pendingIds = useRef(0)
 
   useEffect(() => {
     if (initialId === null) return
@@ -41,44 +69,41 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
     el.style.height = `${Math.min(el.scrollHeight, 240)}px`
   }, [draft])
 
+  const results = useMemo(() => {
+    const map = new Map<string, api.StoredMessage>()
+    for (const m of messages) if (m.role === 'tool' && m.tool_call_id) map.set(m.tool_call_id, m)
+    return map
+  }, [messages])
+
   async function runTurn(id: number, regenerate: boolean) {
     const rid = crypto.randomUUID()
     setRequestId(rid)
     setError(null)
     stickToBottom.current = true
-    setMessages((m) => [
-      ...m,
-      { id: PENDING_ID, role: 'assistant', content: '', reasoning: '', created_at: Date.now(), streaming: true },
-    ])
 
-    // Deltas arrive faster than frames; batch them into one render per frame.
-    let pending = { content: '', reasoning: '' }
+    // Events arrive faster than frames; apply them in one render per frame.
+    let queue: api.AgentEvent[] = []
     let frame = 0
+    const nextId = () => --pendingIds.current
     const flush = () => {
       frame = 0
-      const add = pending
-      pending = { content: '', reasoning: '' }
-      setMessages((m) =>
-        m.map((x) =>
-          x.id === PENDING_ID ? { ...x, content: x.content + add.content, reasoning: x.reasoning + add.reasoning } : x,
-        ),
-      )
+      const batch = queue
+      queue = []
+      setMessages((m) => batch.reduce((acc, e) => applyEvent(acc, e, nextId), m))
     }
 
     try {
-      const result = await api.generate(rid, id, regenerate, (d) => {
-        pending[d.kind] += d.text
+      const result = await api.generate(rid, id, regenerate, (e) => {
+        queue.push(e)
         frame ||= requestAnimationFrame(flush)
       })
       cancelAnimationFrame(frame)
-      setMessages((m) => {
-        const rest = m.filter((x) => x.id !== PENDING_ID)
-        return result.message ? [...rest, result.message] : rest
-      })
+      // Swap the live copies for what was actually saved.
+      setMessages((m) => [...m.filter((x) => !isPending(x)), ...result.messages])
       if (result.error) setError(result.error)
     } catch (e) {
       cancelAnimationFrame(frame)
-      setMessages((m) => m.filter((x) => x.id !== PENDING_ID))
+      setMessages((m) => m.filter((x) => !isPending(x)))
       setError(String(e))
     } finally {
       setRequestId(null)
@@ -106,7 +131,11 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
 
   function regenerate() {
     if (conversationId === null || requestId) return
-    setMessages((m) => (m.at(-1)?.role === 'assistant' ? m.slice(0, -1) : m))
+    // Mirror the backend: drop everything after the last user message.
+    setMessages((m) => {
+      const lastUser = m.findLastIndex((x) => x.role === 'user')
+      return lastUser < 0 ? m : m.slice(0, lastUser + 1)
+    })
     void runTurn(conversationId, true)
   }
 
@@ -117,8 +146,10 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
     }
   }
 
+  const busy = requestId !== null
   const last = messages.at(-1)
-  const canRegenerate = !requestId && conversationId !== null && last !== undefined && last.id !== PENDING_ID
+  const streamingText = last && isPending(last) && last.role === 'assistant' && (last.content || last.reasoning)
+  const canRegenerate = !busy && conversationId !== null && last !== undefined
 
   return (
     <section className="chat">
@@ -137,9 +168,12 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
               <p className="muted">{model ? `Talking to ${model}` : 'Choose a model in Settings to start.'}</p>
             </div>
           )}
-          {messages.map((m) => (
-            <MessageView key={m.id} message={m} />
-          ))}
+          {messages.map((m) =>
+            m.role === 'tool' ? null : (
+              <MessageView key={m.id} message={m} results={results} live={busy && isPending(m) && m === last} busy={busy} />
+            ),
+          )}
+          {busy && !streamingText && <span className="typing" aria-label="Working" />}
           {error && (
             <div className="turn-error" role="alert">
               <span>{error}</span>
@@ -148,7 +182,7 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
           {canRegenerate && (
             <div className="turn-actions">
               <button className="btn ghost small-btn" onClick={regenerate}>
-                {last.role === 'assistant' ? 'Regenerate' : 'Retry'}
+                {last.role === 'user' ? 'Retry' : 'Regenerate'}
               </button>
             </div>
           )}
@@ -172,7 +206,7 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
           autoFocus
           aria-label="Message"
         />
-        {requestId ? (
+        {busy ? (
           <button type="button" className="btn" onClick={() => api.stopGeneration(requestId)}>
             Stop
           </button>
@@ -186,7 +220,14 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
   )
 }
 
-function MessageView({ message: m }: { message: UiMessage }) {
+function MessageView(props: {
+  message: api.StoredMessage
+  results: Map<string, api.StoredMessage>
+  /** This is the message currently streaming. */
+  live: boolean
+  busy: boolean
+}) {
+  const { message: m, results, live, busy } = props
   if (m.role === 'user') {
     return (
       <div className="msg user">
@@ -194,16 +235,75 @@ function MessageView({ message: m }: { message: UiMessage }) {
       </div>
     )
   }
-  const thinking = m.streaming && !m.content
+  const thinking = live && !m.content && m.tool_calls.length === 0
   return (
-    <div className="msg assistant">
+    // Tool-only rounds tuck under the previous message instead of starting a new block.
+    <div className={`msg assistant ${m.content || m.reasoning ? '' : 'tools-only'}`}>
       {m.reasoning && (
         <details className="reasoning" open={thinking}>
           <summary>{thinking ? 'Thinking…' : 'Thoughts'}</summary>
           <div className="reasoning-body">{m.reasoning}</div>
         </details>
       )}
-      {m.content ? <Markdown text={m.content} /> : m.streaming && !m.reasoning && <span className="typing" aria-label="Waiting for reply" />}
+      {m.content && <Markdown text={m.content} />}
+      {m.tool_calls.length > 0 && (
+        <div className="tool-calls">
+          {m.tool_calls.map((c) => (
+            <ToolCallView key={c.id} call={c} result={results.get(c.id)} running={busy && !results.has(c.id)} />
+          ))}
+        </div>
+      )}
     </div>
   )
+}
+
+const TOOL_LABELS: Record<string, [string, string]> = {
+  // name: [label, argument to show]
+  read_file: ['Read', 'path'],
+  list_files: ['Listed', 'path'],
+  create_note: ['Saved note', 'title'],
+  search_notes: ['Searched notes', 'query'],
+  web_fetch: ['Fetched', 'url'],
+}
+
+function ToolCallView({ call, result, running }: { call: api.ToolCall; result?: api.StoredMessage; running: boolean }) {
+  const [label, key] = TOOL_LABELS[call.function.name] ?? [call.function.name, '']
+  let args: Record<string, unknown> = {}
+  try {
+    args = JSON.parse(call.function.arguments || '{}')
+  } catch {
+    /* shown raw below */
+  }
+  const subject = typeof args[key] === 'string' ? (args[key] as string) : ''
+  const failed = result ? api.isToolError(result) : false
+  const state = running ? 'running' : failed ? 'failed' : result ? 'done' : 'stopped'
+
+  return (
+    <details className={`tool-call ${state}`}>
+      <summary>
+        <span className="tool-dot" aria-hidden />
+        <span className="tool-label">{running ? `${label}…` : label}</span>
+        {subject && <span className="tool-subject">{subject}</span>}
+        {failed && <span className="tool-flag">failed</span>}
+      </summary>
+      <div className="tool-body">
+        <div className="tool-section">Arguments</div>
+        <pre>{prettyJson(call.function.arguments)}</pre>
+        {result && (
+          <>
+            <div className="tool-section">Result</div>
+            <pre>{result.content}</pre>
+          </>
+        )}
+      </div>
+    </details>
+  )
+}
+
+function prettyJson(text: string) {
+  try {
+    return JSON.stringify(JSON.parse(text || '{}'), null, 2)
+  } catch {
+    return text
+  }
 }

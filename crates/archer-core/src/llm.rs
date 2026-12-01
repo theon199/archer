@@ -35,33 +35,116 @@ pub enum Role {
     System,
     User,
     Assistant,
+    Tool,
 }
 
+/// A chat message in OpenAI wire format. Assistant messages may carry
+/// `tool_calls`; `tool` messages answer one call via `tool_call_id`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Message {
     pub role: Role,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    #[serde(rename = "type", default = "function_type")]
+    pub kind: String,
+    pub function: FunctionCall,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FunctionCall {
+    pub name: String,
+    /// JSON text exactly as the model produced it.
+    pub arguments: String,
+}
+
+impl ToolCall {
+    pub fn new(id: impl Into<String>, name: impl Into<String>, arguments: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            kind: function_type(),
+            function: FunctionCall { name: name.into(), arguments: arguments.into() },
+        }
+    }
+}
+
+fn function_type() -> String {
+    "function".into()
+}
+
+/// A tool offered to the model (`tools` in the request).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ToolSpec {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    pub function: FunctionSpec,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct FunctionSpec {
+    pub name: String,
+    pub description: String,
+    /// JSON Schema for the arguments object.
+    pub parameters: serde_json::Value,
+}
+
+impl ToolSpec {
+    pub fn function(name: impl Into<String>, description: impl Into<String>, parameters: serde_json::Value) -> Self {
+        Self {
+            kind: "function",
+            function: FunctionSpec { name: name.into(), description: description.into(), parameters },
+        }
+    }
 }
 
 impl Message {
+    fn plain(role: Role, content: impl Into<String>) -> Self {
+        Self { role, content: content.into(), tool_calls: vec![], tool_call_id: None }
+    }
     pub fn system(content: impl Into<String>) -> Self {
-        Self { role: Role::System, content: content.into() }
+        Self::plain(Role::System, content)
     }
     pub fn user(content: impl Into<String>) -> Self {
-        Self { role: Role::User, content: content.into() }
+        Self::plain(Role::User, content)
     }
     pub fn assistant(content: impl Into<String>) -> Self {
-        Self { role: Role::Assistant, content: content.into() }
+        Self::plain(Role::Assistant, content)
+    }
+    pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self { tool_call_id: Some(tool_call_id.into()), ..Self::plain(Role::Tool, content) }
     }
 }
 
 /// One streamed fragment. Reasoning models (DeepSeek R1, Qwen3 thinking)
 /// send their thinking as `reasoning_content`, separate from the answer.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "kind", content = "text", rename_all = "lowercase")]
+/// Tool calls arrive in pieces keyed by `index` and must be concatenated.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Delta {
     Content(String),
     Reasoning(String),
+    ToolCall(ToolCallDelta),
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ToolCallDelta {
+    /// Some servers omit it; a fragment with a fresh `id` then starts a new call.
+    pub index: Option<usize>,
+    pub id: Option<String>,
+    #[serde(default)]
+    pub function: FunctionDelta,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Default)]
+pub struct FunctionDelta {
+    pub name: Option<String>,
+    pub arguments: Option<String>,
 }
 
 /// Dropping the stream aborts the HTTP request, which is how a reply is cancelled.
@@ -88,7 +171,7 @@ impl ChatClient {
 
     /// Full reply in one response.
     pub async fn complete(&self, messages: &[Message]) -> Result<String> {
-        let res = self.post_chat(messages, false).await?;
+        let res = self.post_chat(messages, &[], false).await?;
         let body: Completion = res.json().await.map_err(protocol)?;
         body.choices
             .into_iter()
@@ -98,8 +181,9 @@ impl ChatClient {
     }
 
     /// Reply as Server-Sent Events, yielding non-empty deltas until `[DONE]`.
-    pub async fn stream(&self, messages: &[Message]) -> Result<DeltaStream> {
-        let res = self.post_chat(messages, true).await?;
+    /// `tools` may be empty.
+    pub async fn stream(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<DeltaStream> {
+        let res = self.post_chat(messages, tools, true).await?;
         let events = res
             .bytes_stream()
             .eventsource()
@@ -123,9 +207,9 @@ impl ChatClient {
         Ok(body.data.into_iter().map(|m| m.id).collect())
     }
 
-    async fn post_chat(&self, messages: &[Message], stream: bool) -> Result<reqwest::Response> {
+    async fn post_chat(&self, messages: &[Message], tools: &[ToolSpec], stream: bool) -> Result<reqwest::Response> {
         let url = self.url("chat/completions");
-        let body = ChatRequest { model: &self.endpoint.model, messages, stream };
+        let body = ChatRequest { model: &self.endpoint.model, messages, tools, stream };
         let req = self.authorize(self.http.post(&url)).json(&body);
         check(req.send().await.map_err(|source| Error::Connect { url, source })?).await
     }
@@ -167,7 +251,8 @@ fn parse_chunk(data: &str) -> Vec<Result<Delta>> {
     };
     let reasoning = delta.reasoning_content.filter(|s| !s.is_empty()).map(Delta::Reasoning);
     let content = delta.content.filter(|s| !s.is_empty()).map(Delta::Content);
-    reasoning.into_iter().chain(content).map(Ok).collect()
+    let calls = delta.tool_calls.into_iter().flatten().map(Delta::ToolCall);
+    reasoning.into_iter().chain(content).chain(calls).map(Ok).collect()
 }
 
 fn protocol(e: reqwest::Error) -> Error {
@@ -178,6 +263,8 @@ fn protocol(e: reqwest::Error) -> Error {
 struct ChatRequest<'a> {
     model: &'a str,
     messages: &'a [Message],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    tools: &'a [ToolSpec],
     stream: bool,
 }
 
@@ -212,6 +299,7 @@ struct ChunkChoice {
 struct ChunkDelta {
     content: Option<String>,
     reasoning_content: Option<String>,
+    tool_calls: Option<Vec<ToolCallDelta>>,
 }
 
 #[derive(Deserialize)]

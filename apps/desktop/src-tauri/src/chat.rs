@@ -1,18 +1,19 @@
-//! Chat commands: history from the store, replies streamed over a Tauri channel.
+//! Chat commands: history from the store, agent progress streamed over a Tauri channel.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use archer_core::chat::run_turn;
+use archer_core::agent::{AgentEvent, run_agent};
 use archer_core::config::{self, Settings};
-use archer_core::llm::{ChatClient, Delta, Role};
+use archer_core::llm::{ChatClient, Message};
+use archer_core::tools::Registry;
 use archer_core::store::{Conversation, Store, StoredMessage};
 use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use tokio::sync::oneshot;
 
-use crate::config_dir;
+use crate::{config_dir, notes_dir};
 
 pub struct ChatState {
     pub store: Mutex<Store>,
@@ -28,8 +29,8 @@ pub struct Sent {
 
 #[derive(Serialize)]
 pub struct TurnResult {
-    /// `None` when the model produced nothing (stopped early or failed).
-    message: Option<StoredMessage>,
+    /// Everything the turn saved: assistant messages, tool calls, tool results.
+    messages: Vec<StoredMessage>,
     error: Option<String>,
     stopped: bool,
 }
@@ -68,12 +69,12 @@ pub fn send_message(state: State<ChatState>, conversation_id: Option<i64>, conte
             .ok_or("conversation no longer exists")?,
         None => db(store.create_conversation(content))?,
     };
-    let message = db(store.add_message(conversation.id, Role::User, content, ""))?;
+    let message = db(store.add_message(conversation.id, &Message::user(content), ""))?;
     Ok(Sent { conversation, message })
 }
 
-/// Streams the assistant's reply to the conversation so far. With
-/// `regenerate`, the previous assistant reply is replaced.
+/// Runs the agent on the conversation so far, streaming progress. With
+/// `regenerate`, the previous reply (including its tool rounds) is replaced.
 #[tauri::command]
 pub async fn generate(
     app: AppHandle,
@@ -81,18 +82,19 @@ pub async fn generate(
     request_id: String,
     conversation_id: i64,
     regenerate: bool,
-    on_delta: Channel<Delta>,
+    on_event: Channel<AgentEvent>,
 ) -> Result<TurnResult, String> {
     let settings = Settings::load(&config_dir(&app)?).map_err(|e| format!("could not read settings: {e}"))?;
     if settings.model.is_empty() {
         return Err("Choose a model in Settings first.".into());
     }
     let client = ChatClient::new(settings.endpoint(config::load_api_key()?));
+    let tools = Registry::new(&settings.tool_config(notes_dir(&app)?));
 
     let history: Vec<_> = {
         let store = state.store.lock().unwrap();
         if regenerate {
-            db(store.delete_last_assistant(conversation_id))?;
+            db(store.truncate_after_last_user(conversation_id))?;
         }
         db(store.messages(conversation_id))?.iter().map(StoredMessage::to_message).collect()
     };
@@ -103,19 +105,20 @@ pub async fn generate(
         let _ = stop_rx.await;
     };
     // A closed channel means the window went away; the turn still finishes and saves.
-    let outcome = run_turn(&client, &history, cancel, |d| {
-        let _ = on_delta.send(d.clone());
+    let outcome = run_agent(&client, &tools, history, cancel, |e| {
+        let _ = on_event.send(e);
     })
     .await;
     state.active.lock().unwrap().remove(&request_id);
 
-    let message = if outcome.is_empty() {
-        None
-    } else {
-        let store = state.store.lock().unwrap();
-        Some(db(store.add_message(conversation_id, Role::Assistant, &outcome.content, &outcome.reasoning))?)
-    };
-    Ok(TurnResult { message, error: outcome.error, stopped: outcome.stopped })
+    // ponytail: saved once the turn ends; a crash mid-turn loses that turn only.
+    let store = state.store.lock().unwrap();
+    let messages = outcome
+        .messages
+        .iter()
+        .map(|p| db(store.add_message(conversation_id, &p.message, &p.reasoning)))
+        .collect::<Result<_, _>>()?;
+    Ok(TurnResult { messages, error: outcome.error, stopped: outcome.stopped })
 }
 
 #[tauri::command]

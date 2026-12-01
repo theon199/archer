@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
-use crate::llm::{Message, Role};
+use crate::llm::{Message, Role, ToolCall};
 
 pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
@@ -25,14 +25,60 @@ pub struct StoredMessage {
     pub content: String,
     /// Thinking text from reasoning models; empty for most messages.
     pub reasoning: String,
+    /// Assistant messages that asked for tools.
+    pub tool_calls: Vec<ToolCall>,
+    /// Tool results: which call this answers.
+    pub tool_call_id: Option<String>,
     pub created_at: i64,
 }
 
 impl StoredMessage {
     pub fn to_message(&self) -> Message {
-        Message { role: self.role, content: self.content.clone() }
+        Message {
+            role: self.role,
+            content: self.content.clone(),
+            tool_calls: self.tool_calls.clone(),
+            tool_call_id: self.tool_call_id.clone(),
+        }
     }
 }
+
+/// Each entry upgrades the schema by one version (`PRAGMA user_version`).
+/// Append only; never edit a shipped step.
+const MIGRATIONS: &[&str] = &[
+    // 1: initial schema
+    "CREATE TABLE conversations (
+         id INTEGER PRIMARY KEY,
+         title TEXT NOT NULL,
+         created_at INTEGER NOT NULL,
+         updated_at INTEGER NOT NULL
+     );
+     CREATE TABLE messages (
+         id INTEGER PRIMARY KEY,
+         conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+         role TEXT NOT NULL CHECK (role IN ('system', 'user', 'assistant')),
+         content TEXT NOT NULL,
+         reasoning TEXT NOT NULL DEFAULT '',
+         created_at INTEGER NOT NULL
+     );
+     CREATE INDEX messages_by_conversation ON messages(conversation_id, id);",
+    // 2: tool calls and results (SQLite can't alter a CHECK, so rebuild the table)
+    "CREATE TABLE messages_new (
+         id INTEGER PRIMARY KEY,
+         conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+         role TEXT NOT NULL CHECK (role IN ('system', 'user', 'assistant', 'tool')),
+         content TEXT NOT NULL,
+         reasoning TEXT NOT NULL DEFAULT '',
+         tool_calls TEXT NOT NULL DEFAULT '[]',
+         tool_call_id TEXT,
+         created_at INTEGER NOT NULL
+     );
+     INSERT INTO messages_new (id, conversation_id, role, content, reasoning, created_at)
+         SELECT id, conversation_id, role, content, reasoning, created_at FROM messages;
+     DROP TABLE messages;
+     ALTER TABLE messages_new RENAME TO messages;
+     CREATE INDEX messages_by_conversation ON messages(conversation_id, id);",
+];
 
 pub struct Store {
     db: Connection,
@@ -47,27 +93,19 @@ impl Store {
         Self::init(Connection::open_in_memory()?)
     }
 
-    fn init(db: Connection) -> Result<Self> {
-        // ponytail: CREATE IF NOT EXISTS; add a user_version migration step when the schema first changes.
-        db.execute_batch(
-            "PRAGMA foreign_keys = ON;
-             PRAGMA journal_mode = WAL;
-             CREATE TABLE IF NOT EXISTS conversations (
-                 id INTEGER PRIMARY KEY,
-                 title TEXT NOT NULL,
-                 created_at INTEGER NOT NULL,
-                 updated_at INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS messages (
-                 id INTEGER PRIMARY KEY,
-                 conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
-                 role TEXT NOT NULL CHECK (role IN ('system', 'user', 'assistant')),
-                 content TEXT NOT NULL,
-                 reasoning TEXT NOT NULL DEFAULT '',
-                 created_at INTEGER NOT NULL
-             );
-             CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages(conversation_id, id);",
-        )?;
+    fn init(mut db: Connection) -> Result<Self> {
+        db.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+        let mut version = db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? as usize;
+        // Databases from before versioning have tables but version 0.
+        if version == 0 && db.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'messages'", [], |r| r.get::<_, i64>(0))? > 0 {
+            version = 1;
+        }
+        for (i, step) in MIGRATIONS.iter().enumerate().skip(version) {
+            let tx = db.transaction()?;
+            tx.execute_batch(step)?;
+            tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+            tx.commit()?;
+        }
         Ok(Self { db })
     }
 
@@ -94,50 +132,62 @@ impl Store {
 
     pub fn messages(&self, conversation_id: i64) -> Result<Vec<StoredMessage>> {
         let mut q = self.db.prepare(
-            "SELECT id, role, content, reasoning, created_at FROM messages WHERE conversation_id = ?1 ORDER BY id",
+            "SELECT id, role, content, reasoning, tool_calls, tool_call_id, created_at
+             FROM messages WHERE conversation_id = ?1 ORDER BY id",
         )?;
         q.query_map([conversation_id], |r| {
+            let calls: String = r.get(4)?;
             Ok(StoredMessage {
                 id: r.get(0)?,
                 role: role_from(&r.get::<_, String>(1)?),
                 content: r.get(2)?,
                 reasoning: r.get(3)?,
-                created_at: r.get(4)?,
+                tool_calls: serde_json::from_str(&calls).unwrap_or_default(),
+                tool_call_id: r.get(5)?,
+                created_at: r.get(6)?,
             })
         })?
         .collect()
     }
 
-    pub fn add_message(&self, conversation_id: i64, role: Role, content: &str, reasoning: &str) -> Result<StoredMessage> {
+    pub fn add_message(&self, conversation_id: i64, message: &Message, reasoning: &str) -> Result<StoredMessage> {
         let now = now();
+        let calls = serde_json::to_string(&message.tool_calls).expect("tool calls serialize");
         let tx = self.db.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO messages (conversation_id, role, content, reasoning, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![conversation_id, role_name(role), content, reasoning, now],
+            "INSERT INTO messages (conversation_id, role, content, reasoning, tool_calls, tool_call_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![conversation_id, role_name(message.role), message.content, reasoning, calls, message.tool_call_id, now],
         )?;
         let id = tx.last_insert_rowid();
         tx.execute("UPDATE conversations SET updated_at = ?2 WHERE id = ?1", params![conversation_id, now])?;
         tx.commit()?;
-        Ok(StoredMessage { id, role, content: content.into(), reasoning: reasoning.into(), created_at: now })
+        Ok(StoredMessage {
+            id,
+            role: message.role,
+            content: message.content.clone(),
+            reasoning: reasoning.into(),
+            tool_calls: message.tool_calls.clone(),
+            tool_call_id: message.tool_call_id.clone(),
+            created_at: now,
+        })
     }
 
-    /// For Regenerate: drops the final message if the assistant wrote it.
-    /// Returns whether one was removed.
-    pub fn delete_last_assistant(&self, conversation_id: i64) -> Result<bool> {
-        let last: Option<(i64, String)> = self
+    /// For Regenerate: removes everything after the last user message (the
+    /// whole previous reply, tool rounds included). Returns how many went.
+    pub fn truncate_after_last_user(&self, conversation_id: i64) -> Result<usize> {
+        let last_user: Option<i64> = self
             .db
             .query_row(
-                "SELECT id, role FROM messages WHERE conversation_id = ?1 ORDER BY id DESC LIMIT 1",
+                "SELECT max(id) FROM messages WHERE conversation_id = ?1 AND role = 'user'",
                 [conversation_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| r.get(0),
             )
-            .optional()?;
-        match last {
-            Some((id, role)) if role == "assistant" => {
-                self.db.execute("DELETE FROM messages WHERE id = ?1", [id])?;
-                Ok(true)
-            }
-            _ => Ok(false),
+            .optional()?
+            .flatten();
+        match last_user {
+            Some(id) => self.db.execute("DELETE FROM messages WHERE conversation_id = ?1 AND id > ?2", params![conversation_id, id]),
+            None => Ok(0),
         }
     }
 }
@@ -156,6 +206,7 @@ fn role_name(role: Role) -> &'static str {
         Role::System => "system",
         Role::User => "user",
         Role::Assistant => "assistant",
+        Role::Tool => "tool",
     }
 }
 
@@ -163,7 +214,8 @@ fn role_from(name: &str) -> Role {
     match name {
         "system" => Role::System,
         "user" => Role::User,
-        _ => Role::Assistant, // CHECK constraint keeps this to the three values
+        "tool" => Role::Tool,
+        _ => Role::Assistant, // CHECK constraint keeps this to the four values
     }
 }
 
@@ -184,21 +236,48 @@ mod tests {
         assert!(b.title.ends_with('…') && b.title.chars().count() == 61);
 
         std::thread::sleep(std::time::Duration::from_millis(2)); // timestamps are ms
-        s.add_message(a.id, Role::User, "What is SSE?", "").unwrap();
-        s.add_message(a.id, Role::Assistant, "Server-Sent Events.", "think").unwrap();
+        s.add_message(a.id, &Message::user("What is SSE?"), "").unwrap();
+        let call = ToolCall::new("c1", "web_fetch", r#"{"url":"https://x.dev"}"#);
+        s.add_message(a.id, &Message { tool_calls: vec![call.clone()], ..Message::assistant("") }, "think").unwrap();
+        s.add_message(a.id, &Message::tool_result("c1", "page text"), "").unwrap();
+        s.add_message(a.id, &Message::assistant("Server-Sent Events."), "").unwrap();
         // Activity in `a` moves it to the top even though `b` is newer.
         assert_eq!(s.conversations().unwrap()[0].id, a.id);
 
         let msgs = s.messages(a.id).unwrap();
-        assert_eq!(msgs.iter().map(|m| m.role).collect::<Vec<_>>(), [Role::User, Role::Assistant]);
-        assert_eq!(msgs[1].reasoning, "think");
+        assert_eq!(msgs.iter().map(|m| m.role).collect::<Vec<_>>(), [Role::User, Role::Assistant, Role::Tool, Role::Assistant]);
+        assert_eq!((msgs[1].tool_calls.as_slice(), msgs[1].reasoning.as_str()), (&[call][..], "think"));
+        assert_eq!(msgs[2].to_message(), Message::tool_result("c1", "page text"));
 
-        assert!(s.delete_last_assistant(a.id).unwrap());
-        assert!(!s.delete_last_assistant(a.id).unwrap(), "last message is now the user's");
-        assert_eq!(s.messages(a.id).unwrap().len(), 1);
+        assert_eq!(s.truncate_after_last_user(a.id).unwrap(), 3, "whole reply incl. tool round");
+        assert_eq!(s.truncate_after_last_user(a.id).unwrap(), 0);
 
         s.delete_conversation(a.id).unwrap();
         assert!(s.messages(a.id).unwrap().is_empty(), "messages cascade");
         assert_eq!(s.conversations().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn upgrades_an_unversioned_phase3_database() {
+        let path = std::env::temp_dir().join(format!("archer-migrate-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(MIGRATIONS[0]).unwrap(); // version stays 0, like Phase 3 builds
+            db.execute_batch(
+                "INSERT INTO conversations VALUES (1, 'old', 1, 1);
+                 INSERT INTO messages (conversation_id, role, content, reasoning, created_at) VALUES (1, 'user', 'hi', '', 1);",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        assert_eq!(s.messages(1).unwrap()[0].content, "hi");
+        s.add_message(1, &Message::tool_result("c", "ok"), "").unwrap();
+        drop(s);
+        let s = Store::open(&path).unwrap(); // reopening at v2 is a no-op
+        assert_eq!(s.messages(1).unwrap().len(), 2);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
     }
 }

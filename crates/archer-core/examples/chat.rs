@@ -32,12 +32,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let prompt = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     let prompt = if prompt.is_empty() { "Say hi.".to_string() } else { prompt };
-    let mut stream = client.stream(&[Message::user(prompt)]).await?;
+    let mut stream = client.stream(&[Message::user(prompt)], &[]).await?;
     let mut out = std::io::stdout();
     while let Some(delta) = stream.next().await {
         match delta? {
             Delta::Reasoning(t) => write!(out, "\x1b[2m{t}\x1b[0m")?, // dim thinking
             Delta::Content(t) => write!(out, "{t}")?,
+            Delta::ToolCall(_) => {}
         }
         out.flush()?;
     }

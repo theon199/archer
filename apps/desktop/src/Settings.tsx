@@ -1,7 +1,16 @@
 import { invoke } from '@tauri-apps/api/core'
+import { open as pickFolder } from '@tauri-apps/plugin-dialog'
 import { type FormEvent, useEffect, useState } from 'react'
 
-export type SettingsView = { base_url: string; model: string; has_api_key: boolean }
+export type SettingsView = {
+  base_url: string
+  model: string
+  enabled_tools: string[]
+  approved_folders: string[]
+  has_api_key: boolean
+  tool_groups: [string, string][]
+  notes_dir: string
+}
 type ConnectionReport = { models: string[]; model_found: boolean | null }
 type TestState =
   | { kind: 'idle' }
@@ -17,6 +26,8 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
   const [hasKey, setHasKey] = useState(initial.has_api_key)
   // null = leave the stored key alone; '' = remove it; text = replace it.
   const [apiKey, setApiKey] = useState<string | null>(null)
+  const [enabledTools, setEnabledTools] = useState(initial.enabled_tools)
+  const [folders, setFolders] = useState(initial.approved_folders)
   const [test, setTest] = useState<TestState>({ kind: 'idle' })
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -27,7 +38,15 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
     return () => window.removeEventListener('keydown', onKey)
   }, [onClose])
 
-  const input = () => ({ baseUrl, model, apiKey })
+  const input = () => ({ baseUrl, model, apiKey, enabledTools, folders })
+
+  async function addFolder() {
+    const picked = await pickFolder({ directory: true, multiple: false, title: 'Approve a folder for Archer to read' })
+    if (typeof picked === 'string' && !folders.includes(picked)) setFolders([...folders, picked])
+  }
+
+  const toggleTool = (id: string, on: boolean) =>
+    setEnabledTools(on ? [...enabledTools, id] : enabledTools.filter((t) => t !== id))
 
   async function runTest() {
     setTest({ kind: 'testing' })
@@ -118,6 +137,42 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
           </label>
         </section>
 
+        <section className="fields tools-section">
+          <div className="field">
+            <span>Tools</span>
+            {initial.tool_groups.map(([id, label]) => (
+              <label key={id} className="toggle">
+                <input type="checkbox" checked={enabledTools.includes(id)} onChange={(e) => toggleTool(id, e.target.checked)} />
+                {label}
+              </label>
+            ))}
+          </div>
+
+          <div className="field">
+            <span>Approved folders</span>
+            {folders.length === 0 ? (
+              <small>None yet. The model can only read files inside folders you add here.</small>
+            ) : (
+              <ul className="folder-list">
+                {folders.map((f) => (
+                  <li key={f}>
+                    <span title={f}>{f}</span>
+                    <button type="button" className="btn ghost small-btn" onClick={() => setFolders(folders.filter((x) => x !== f))}>
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div>
+              <button type="button" className="btn small-btn" onClick={addFolder}>
+                Add folder…
+              </button>
+            </div>
+            <small>Notes are saved as Markdown in {initial.notes_dir}</small>
+          </div>
+        </section>
+
         <TestResult state={test} model={model.trim()} />
         {saveError && <p className="status error" role="alert">{saveError}</p>}
 
@@ -145,6 +200,6 @@ function TestResult({ state, model }: { state: TestState; model: string }) {
   return <p className="status ok">Connected · {count}{model_found ? `, including ${model}` : ''}.</p>
 }
 
-function toRust(i: { baseUrl: string; model: string; apiKey: string | null }) {
-  return { base_url: i.baseUrl, model: i.model, api_key: i.apiKey }
+function toRust(i: { baseUrl: string; model: string; apiKey: string | null; enabledTools: string[]; folders: string[] }) {
+  return { base_url: i.baseUrl, model: i.model, api_key: i.apiKey, enabled_tools: i.enabledTools, approved_folders: i.folders }
 }
