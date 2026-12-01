@@ -54,7 +54,7 @@ pub const DEFAULT_DENIED: &[&str] = &[
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ApprovalRequest {
-    /// `command`, `write` or `patch`.
+    /// `command`, `code`, `write` or `patch`.
     pub kind: &'static str,
     pub folder: String,
     pub subject: String,
@@ -70,6 +70,8 @@ pub struct Guard {
     pub conversation_id: Option<i64>,
     /// Where "Always allow" rules are saved.
     pub settings_dir: Option<PathBuf>,
+    /// Saves each file's original bytes before the turn first changes it.
+    pub checkpoint: Option<Arc<crate::checkpoint::Checkpoint>>,
 }
 
 static NEXT_PROMPT: AtomicU64 = AtomicU64::new(1);
@@ -123,6 +125,29 @@ impl Guard {
         let subject = path.display().to_string();
         let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
         let request = ApprovalRequest { kind, folder, subject: subject.clone(), detail, prefix: None };
+        match self.ask(request).await.as_deref() {
+            Some("once" | "always") => {
+                self.record(tool, &subject, "approved once");
+                if let Some(cp) = &self.checkpoint {
+                    // No checkpoint, no write: an edit that can't be rolled back must not happen silently.
+                    cp.save(path).map_err(|e| format!("could not save a checkpoint before writing: {e}"))?;
+                }
+                Ok(())
+            }
+            answer => self.denied(tool, &subject, answer.is_none()),
+        }
+    }
+
+    /// Scripts always ask; the card shows the whole script.
+    pub async fn check_code(&self, tool: &str, language: &str, code: &str) -> Result<(), String> {
+        let subject = format!("{language} script, {} lines", code.lines().count());
+        let request = ApprovalRequest {
+            kind: "code",
+            folder: "a new temporary folder".into(),
+            subject: subject.clone(),
+            detail: code.into(),
+            prefix: None,
+        };
         match self.ask(request).await.as_deref() {
             Some("once" | "always") => {
                 self.record(tool, &subject, "approved once");

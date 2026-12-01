@@ -113,16 +113,7 @@ async fn attachment(r: &str, roots: &[PathBuf], working_folder: Option<&Path>) -
 }
 
 async fn git_diff(dir: &Path) -> Result<String, String> {
-    let run = |args: &'static [&'static str]| tokio::process::Command::new("git").args(args).current_dir(dir).output();
-    // `HEAD` includes staged changes; a repo with no commits yet has no HEAD.
-    let mut out = run(&["diff", "HEAD"]).await.map_err(|e| format!("could not run git: {e}"))?;
-    if !out.status.success() {
-        out = run(&["diff"]).await.map_err(|e| format!("could not run git: {e}"))?;
-    }
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    let diff = String::from_utf8_lossy(&out.stdout).into_owned();
+    let diff = crate::tools::git::diff(dir, None).await?;
     Ok(if diff.trim().is_empty() { "(no uncommitted changes)".into() } else { cut(diff, MAX_ATTACHMENT_BYTES) })
 }
 

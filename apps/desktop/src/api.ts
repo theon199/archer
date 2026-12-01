@@ -24,12 +24,12 @@ export type AgentEvent =
   | { type: 'todo'; items: TodoItem[] }
 
 export type ApprovalRequest = {
-  kind: 'command' | 'write' | 'patch'
+  kind: 'command' | 'code' | 'write' | 'patch'
   /** Folder the command runs in, or the file's folder. */
   folder: string
   /** The command line, or the file path. */
   subject: string
-  /** Preview: new file content (head) or a before/after of the patch. Empty for commands. */
+  /** Preview: new file content (head), a before/after of the patch, or the whole script. Empty for commands. */
   detail: string
   /** Commands only: what "Always allow" would allow, e.g. `cargo test`. */
   prefix: string | null
@@ -78,6 +78,39 @@ export const completePath = (workingFolder: string | null, prefix: string) =>
   invoke<string[]>('complete_path', { workingFolder, prefix })
 export const searchMessages = (query: string) => invoke<SearchHit[]>('search_messages', { query })
 export const decisions = (limit?: number) => invoke<Decision[]>('decisions', { limit })
+export type FileChange = { path: string; status: 'created' | 'modified' | 'deleted' | 'unchanged'; diff: string }
+/** Files one agent turn changed, keyed to the user message it answered. */
+export type TurnSummary = { id: string; user_message_id: number; created_at: number; rolled_back: boolean; files: FileChange[] }
+export type GitSummary = { branch: string | null; dirty: number; ahead: number; behind: number }
+export const listCheckpoints = (conversationId: number) => invoke<TurnSummary[]>('list_checkpoints', { conversationId })
+/** Without `turnId`, rolls back the latest turn that changed files. Returns the restored paths. */
+export const rollbackTurn = (conversationId: number, turnId?: string) =>
+  invoke<string[]>('rollback_turn', { conversationId, turnId: turnId ?? null })
+/** Null when the folder is not inside a git repo. */
+export const gitSummary = (folder: string) => invoke<GitSummary | null>('git_summary', { folder })
+export const gitDiff = (folder: string) => invoke<string>('git_diff', { folder })
+export const listModels = () => invoke<string[]>('list_models')
+export const setModel = (model: string) => invoke<void>('set_model', { model })
+
+export type PaneInfo = { id: string; kind: 'shell' | 'process'; title: string; running: boolean }
+export const paneList = () => invoke<PaneInfo[]>('pane_list')
+export const shellOpen = (cwd: string | null, rows: number, cols: number) => invoke<string>('shell_open', { cwd, rows, cols })
+export const shellWrite = (id: number, data: string) => invoke<void>('shell_write', { id, data })
+export const shellResize = (id: number, rows: number, cols: number) => invoke<void>('shell_resize', { id, rows, cols })
+export const shellSnapshot = (id: number) => invoke<string>('shell_snapshot', { id })
+export const shellKill = (id: number) => invoke<void>('shell_kill', { id })
+export const processOutput = (id: number, from: number) =>
+  invoke<{ data: string; next: number; running: boolean }>('process_output', { id, from })
+export const processKill = (id: number) => invoke<void>('process_kill', { id })
+
+/** A localhost URL, a file:// URL or an absolute HTML path. Resolves to the URL shown. */
+export const previewOpen = (target: string) => invoke<string>('preview_open', { target })
+export const previewClose = () => invoke<void>('preview_close')
+export const previewCurrent = () => invoke<string | null>('preview_current')
+export const previewReload = () => invoke<void>('preview_reload')
+export const previewBounds = (x: number, y: number, width: number, height: number) =>
+  invoke<void>('preview_bounds', { x, y, width, height })
+
 export const stopGeneration = (requestId: string) => invoke<void>('stop_generation', { requestId })
 
 export function generate(
@@ -127,6 +160,14 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   todo: ['Updated todos', 'action'],
   clarify: ['Asked', 'question'],
   session_search: ['Searched past chats', 'query'],
+  git_status: ['Git status', 'cwd'],
+  git_diff: ['Git diff', 'path'],
+  git_log: ['Git log', 'cwd'],
+  execute_code: ['Ran script', ''],
+  read_terminal: ['Read terminal', 'pane'],
+  preview_open: ['Opened preview', 'target'],
+  preview_close: ['Closed preview', ''],
+  preview_read: ['Read preview', ''],
 }
 
 /** Must match `parse_refs` in archer-core context.rs: whitespace-separated tokens starting with `@`, trailing

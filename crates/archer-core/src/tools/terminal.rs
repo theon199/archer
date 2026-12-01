@@ -46,7 +46,7 @@ fn shell(command: &str) -> Command {
 }
 
 /// Stops the process and everything it started.
-fn kill_tree(pid: Option<u32>) {
+pub(crate) fn kill_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
     #[cfg(windows)]
     let _ = std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).status();
@@ -54,7 +54,7 @@ fn kill_tree(pid: Option<u32>) {
     let _ = std::process::Command::new("kill").args(["-KILL", &format!("-{pid}")]).status();
 }
 
-fn tail(bytes: &[u8], max: usize) -> String {
+pub(crate) fn tail(bytes: &[u8], max: usize) -> String {
     let text = String::from_utf8_lossy(bytes);
     let count = text.chars().count();
     if count <= max {
@@ -64,6 +64,30 @@ fn tail(bytes: &[u8], max: usize) -> String {
     format!("[{} earlier characters cut]\n{}", count - max, cut.trim_end())
 }
 
+/// Terminal output as plain text: escape sequences removed, and a carriage
+/// return keeps only what was printed after it (progress bars, prompts).
+pub fn plain_text(raw: &str) -> String {
+    static ESC: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let esc = ESC.get_or_init(|| {
+        regex::Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][0-9A-Za-z]|\x1b[@-Z\\-_=>]").unwrap()
+    });
+    esc.replace_all(raw, "")
+        .split('\n')
+        .map(|line| {
+            let line = line.trim_end_matches('\r');
+            let line = line.rsplit('\r').next().unwrap_or(line);
+            line.chars().filter(|c| *c == '\t' || !c.is_control()).collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The last `n` lines of `text`.
+pub fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.trim_end().lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
 pub struct Terminal {
     pub roots: Arc<Vec<PathBuf>>,
     pub guard: Arc<Guard>,
@@ -71,15 +95,14 @@ pub struct Terminal {
     pub processes: Option<Arc<ProcessManager>>,
 }
 
-impl Terminal {
-    fn cwd(&self, args: &Value) -> Result<PathBuf, String> {
-        let dir = match (args.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()), &self.working_folder) {
-            (Some(c), _) => resolve(&self.roots, c)?,
-            (None, Some(w)) => resolve(&self.roots, &w.to_string_lossy())?,
-            (None, None) => return Err("give `cwd`: an absolute folder inside an approved folder".into()),
-        };
-        if dir.is_dir() { Ok(dir) } else { Err(format!("{} is not a folder", dir.display())) }
-    }
+/// The `cwd` argument, else the chat's working folder; either must sit inside an approved folder.
+pub(crate) fn folder_arg(roots: &[PathBuf], working_folder: Option<&Path>, args: &Value) -> Result<PathBuf, String> {
+    let dir = match (args.get("cwd").and_then(Value::as_str).filter(|c| !c.is_empty()), working_folder) {
+        (Some(c), _) => resolve(roots, c)?,
+        (None, Some(w)) => resolve(roots, &w.to_string_lossy())?,
+        (None, None) => return Err("give `cwd`: an absolute folder inside an approved folder".into()),
+    };
+    if dir.is_dir() { Ok(dir) } else { Err(format!("{} is not a folder", dir.display())) }
 }
 
 impl Tool for Terminal {
@@ -107,7 +130,7 @@ impl Tool for Terminal {
             if command.is_empty() {
                 return Err("command is empty".into());
             }
-            let cwd = self.cwd(&args)?;
+            let cwd = folder_arg(&self.roots, self.working_folder.as_deref(), &args)?;
             let background = args.get("background").and_then(Value::as_bool).unwrap_or(false);
             if background && self.processes.is_none() {
                 return Err("background processes are not available here".into());
@@ -224,6 +247,29 @@ impl ProcessManager {
         Ok(id)
     }
 
+    /// (id, command, running) for every process, for the terminal pane's tabs.
+    pub fn list(&self) -> Vec<(u32, String, bool)> {
+        self.procs.lock().unwrap().iter().map(|p| (p.id, p.command.clone(), p.running())).collect()
+    }
+
+    /// Output from byte offset `from` (clamped to what is still kept), the
+    /// new offset to pass next time, and whether it still runs.
+    pub fn output(&self, id: u32, from: usize) -> Result<(String, usize, bool), String> {
+        let p = self.get(id)?;
+        let log = p.log.lock().unwrap();
+        let start = log.total - log.bytes.len();
+        let text = String::from_utf8_lossy(&log.bytes[from.clamp(start, log.total) - start..]).into_owned();
+        Ok((text, log.total, p.running()))
+    }
+
+    pub fn kill(&self, id: u32) -> Result<(), String> {
+        let p = self.get(id)?;
+        if p.running() {
+            kill_tree(p.child.lock().unwrap().id());
+        }
+        Ok(())
+    }
+
     fn get(&self, id: u32) -> Result<Arc<Proc>, String> {
         self.procs.lock().unwrap().iter().find(|p| p.id == id).cloned().ok_or_else(|| format!("no process with id {id}"))
     }
@@ -330,6 +376,19 @@ impl Tool for Process {
             }
         }
         .boxed()
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    #[test]
+    fn plain_text_strips_escapes_and_overwrites() {
+        let raw = "\x1b[1;32m$\x1b[0m ls\r\nfile.txt\r\n10%\r50%\r100%\r\n\x1b]0;title\x07done\x1b[K";
+        assert_eq!(plain_text(raw), "$ ls\nfile.txt\n100%\ndone");
+        assert_eq!(last_lines("a\nb\nc\n", 2), "b\nc");
+        assert_eq!(last_lines("a", 5), "a");
     }
 }
 

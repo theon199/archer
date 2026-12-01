@@ -2,6 +2,7 @@
 //! server can drive the same core later.
 
 pub mod agent;
+pub mod checkpoint;
 pub mod config;
 pub mod context;
 pub mod llm;

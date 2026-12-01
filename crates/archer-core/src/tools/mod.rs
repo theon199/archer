@@ -2,7 +2,9 @@
 //! function from arguments to text. Permission is per group: a disabled
 //! group's tools are never offered to the model.
 
+pub mod code;
 pub mod files;
+pub mod git;
 pub mod memory;
 pub mod notes;
 pub mod safety;
@@ -29,8 +31,8 @@ pub trait Tool: Send + Sync {
 
 /// Permission groups as shown in Settings: (id, label).
 pub const GROUPS: &[(&str, &str)] = &[
-    ("files", "Read, search and edit files in approved folders (you approve each edit)"),
-    ("terminal", "Run commands in approved folders (you approve each one)"),
+    ("files", "Read, search and edit files in approved folders, and read git status, diffs and logs (you approve each edit)"),
+    ("terminal", "Run commands and scripts, read the terminal pane and use the preview pane (you approve each command)"),
     ("notes", "Create and search notes"),
     ("web", "Search the web and fetch public pages"),
     ("memory", "Suggest memories (you approve each one)"),
@@ -62,6 +64,8 @@ pub struct ToolConfig {
     /// Where "Always allow" rules are saved.
     pub settings_dir: Option<PathBuf>,
     pub processes: Option<Arc<terminal::ProcessManager>>,
+    /// Snapshots files before this turn's first change to each.
+    pub checkpoint: Option<Arc<crate::checkpoint::Checkpoint>>,
 }
 
 impl ToolConfig {
@@ -98,6 +102,7 @@ impl Registry {
             store: config.store.clone(),
             conversation_id: config.conversation_id,
             settings_dir: config.settings_dir.clone(),
+            checkpoint: config.checkpoint.clone(),
         });
         if on("files") {
             tools.push(Box::new(files::ListFiles { roots: roots.clone() }));
@@ -105,8 +110,24 @@ impl Registry {
             tools.push(Box::new(files::SearchFiles { roots: roots.clone() }));
             tools.push(Box::new(files::WriteFile { roots: writable.clone(), guard: guard.clone() }));
             tools.push(Box::new(files::Patch { roots: writable, guard: guard.clone() }));
+            for kind in [git::Kind::Status, git::Kind::Diff, git::Kind::Log] {
+                tools.push(Box::new(git::Git { kind, roots: roots.clone(), working_folder: config.working_folder.clone() }));
+            }
         }
         if on("terminal") {
+            if let Some((program, lang)) = code::detect() {
+                // The script sees the same read-only tools the model has.
+                let mut helpers: Vec<Box<dyn Tool>> = Vec::new();
+                if on("files") {
+                    helpers.push(Box::new(files::ListFiles { roots: roots.clone() }));
+                    helpers.push(Box::new(files::ReadFile { roots: roots.clone() }));
+                    helpers.push(Box::new(files::SearchFiles { roots: roots.clone() }));
+                    for kind in [git::Kind::Status, git::Kind::Diff, git::Kind::Log] {
+                        helpers.push(Box::new(git::Git { kind, roots: roots.clone(), working_folder: config.working_folder.clone() }));
+                    }
+                }
+                tools.push(Box::new(code::ExecuteCode { program, lang, guard: guard.clone(), helpers: Arc::new(helpers) }));
+            }
             tools.push(Box::new(terminal::Terminal {
                 roots: roots.clone(),
                 guard,
@@ -183,6 +204,6 @@ fn truncate(text: String) -> String {
 }
 
 /// Pull a required string argument.
-fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+pub fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args.get(key).and_then(Value::as_str).ok_or_else(|| format!("missing string argument `{key}`"))
 }

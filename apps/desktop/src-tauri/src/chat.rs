@@ -5,16 +5,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use archer_core::agent::{AgentEvent, run_agent};
+use archer_core::checkpoint::{self, Checkpoint, TurnSummary};
 use archer_core::config::{self, Settings};
 use archer_core::context;
-use archer_core::llm::{ChatClient, Message};
+use archer_core::llm::{ChatClient, Message, Role};
 use archer_core::store::{Conversation, Decision, JournalEntry, Memory, MemoryStatus, SearchHit, Store, StoredMessage};
 use archer_core::tools::files::{canonical_roots, resolve};
 use archer_core::tools::memory::{PromptContext, system_message};
 use archer_core::tools::safety::Host;
 use archer_core::tools::session::TodoItem;
 use archer_core::tools::terminal::ProcessManager;
-use archer_core::tools::Registry;
+use archer_core::tools::{Registry, git};
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::Value;
@@ -23,6 +24,8 @@ use tauri::{AppHandle, State};
 use tokio::sync::oneshot;
 
 use crate::mcp::McpState;
+use crate::pane::{Panes, ReadTerminal};
+use crate::preview;
 use crate::{config_dir, notes_dir};
 
 type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>;
@@ -36,6 +39,8 @@ pub struct ChatState {
     pub pending: Pending,
     /// Background commands; killed when the app quits.
     pub processes: Arc<ProcessManager>,
+    /// Per-turn file checkpoints, in the app data folder.
+    pub checkpoints: PathBuf,
 }
 
 /// Sends prompts to the chat window over the turn's channel and waits for `respond`.
@@ -216,6 +221,7 @@ pub async fn generate(
     app: AppHandle,
     state: State<'_, ChatState>,
     mcp: State<'_, McpState>,
+    panes: State<'_, Arc<Panes>>,
     request_id: String,
     conversation_id: i64,
     regenerate: bool,
@@ -243,14 +249,24 @@ pub async fn generate(
     tool_config.working_folder = folder.clone();
     tool_config.settings_dir = Some(config_dir(&app)?);
     tool_config.processes = Some(state.processes.clone());
-    let mcp_tools = if tool_config.enabled("mcp") { mcp.hub().tools() } else { vec![] };
-    let tools = Registry::new(&tool_config, mcp_tools);
+    let mut extra = if tool_config.enabled("mcp") { mcp.hub().tools() } else { vec![] };
+    if tool_config.enabled("terminal") {
+        let roots = Arc::new(roots.clone());
+        extra.push(Box::new(ReadTerminal { panes: panes.inner().clone(), processes: state.processes.clone() }));
+        for kind in [preview::Kind::Open, preview::Kind::Close, preview::Kind::Read] {
+            extra.push(Box::new(preview::Preview { kind, app: app.clone(), roots: roots.clone() }));
+        }
+    }
 
     let history: Vec<_> = {
         let store = state.store.lock().unwrap();
         if regenerate {
             db(store.truncate_after_last_user(conversation_id))?;
         }
+        let saved = db(store.messages(conversation_id))?;
+        // Files this turn changes are snapshotted under the user message it answers.
+        let user_message_id = saved.iter().rev().find(|m| m.role == Role::User).map_or(0, |m| m.id);
+        tool_config.checkpoint = Some(Arc::new(Checkpoint::new(&state.checkpoints, conversation_id, user_message_id)));
         // Approved memories ride along in the system message; the model never sees pending ones.
         let memories = db(store.active_memories())?;
         let system = system_message(&PromptContext {
@@ -259,8 +275,9 @@ pub async fn generate(
             working_folder: folder.as_deref(),
             context_files: &context_files,
         });
-        std::iter::once(system).chain(db(store.messages(conversation_id))?.iter().map(StoredMessage::to_message)).collect()
+        std::iter::once(system).chain(saved.iter().map(StoredMessage::to_message)).collect()
     };
+    let tools = Registry::new(&tool_config, extra);
 
     let (stop_tx, stop_rx) = oneshot::channel();
     state.active.lock().unwrap().insert(request_id.clone(), stop_tx);
@@ -329,4 +346,60 @@ pub fn delete_memory(state: State<ChatState>, id: i64) -> Result<(), String> {
 #[tauri::command]
 pub fn journal(state: State<ChatState>, limit: Option<usize>) -> Result<Vec<JournalEntry>, String> {
     db(state.store.lock().unwrap().journal(limit.unwrap_or(200).min(1000)))
+}
+
+#[tauri::command]
+pub fn list_checkpoints(state: State<ChatState>, conversation_id: i64) -> Vec<TurnSummary> {
+    checkpoint::list(&state.checkpoints, conversation_id)
+}
+
+/// Restores the files a turn changed; without `turn_id`, the latest turn that changed any.
+#[tauri::command]
+pub fn rollback_turn(state: State<ChatState>, conversation_id: i64, turn_id: Option<String>) -> Result<Vec<String>, String> {
+    let id = match turn_id {
+        Some(id) => id,
+        None => checkpoint::latest(&state.checkpoints, conversation_id).ok_or("no file changes in this chat to roll back")?,
+    };
+    let restored = checkpoint::rollback(&state.checkpoints, conversation_id, &id)?;
+    let _ = state.store.lock().unwrap().add_decision(Some(conversation_id), "rollback", &restored.join(", "), "rolled back by the owner");
+    Ok(restored)
+}
+
+/// Branch and dirty-file count for the header; `None` when the folder is not a git repo.
+#[tauri::command]
+pub async fn git_summary(app: AppHandle, folder: String) -> Result<Option<git::Summary>, String> {
+    let dir = check_folder(&load_settings(&app)?, &folder)?;
+    Ok(git::summary(&dir).await)
+}
+
+/// Uncommitted changes in the working folder, for `/diff`.
+#[tauri::command]
+pub async fn git_diff(app: AppHandle, folder: String) -> Result<String, String> {
+    let dir = check_folder(&load_settings(&app)?, &folder)?;
+    let mut out = git::diff(&dir, None).await?;
+    let status = git::parse_status(&git::git(&dir, &["status", "--porcelain=v1"]).await?);
+    let untracked: Vec<_> = status.files.iter().filter(|(c, _)| c == "??").map(|(_, p)| p.as_str()).collect();
+    if !untracked.is_empty() {
+        out.push_str(&format!("\nUntracked files:\n{}\n", untracked.join("\n")));
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub async fn list_models(app: AppHandle) -> Result<Vec<String>, String> {
+    let settings = load_settings(&app)?;
+    ChatClient::new(settings.endpoint(config::load_api_key()?)).list_models().await.map_err(|e| e.to_string())
+}
+
+/// Switches the model for the next turns (the `/model` command).
+#[tauri::command]
+pub fn set_model(app: AppHandle, model: String) -> Result<(), String> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Err("model is empty".into());
+    }
+    let dir = config_dir(&app)?;
+    let mut settings = load_settings(&app)?;
+    settings.model = model.to_string();
+    settings.save(&dir).map_err(|e| format!("could not save settings: {e}"))
 }

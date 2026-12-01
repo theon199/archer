@@ -1,5 +1,7 @@
 mod chat;
 mod mcp;
+mod pane;
+mod preview;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -103,7 +105,12 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let store = Store::open(&dir.join("archer.db"))?;
+            let checkpoints = dir.join("checkpoints");
+            archer_core::checkpoint::prune(&checkpoints, archer_core::checkpoint::MAX_AGE);
+            app.manage(Arc::new(pane::Panes::default()));
+            app.manage(preview::PreviewState::default());
             app.manage(chat::ChatState {
+                checkpoints,
                 store: Arc::new(Mutex::new(store)),
                 active: Mutex::new(HashMap::new()),
                 pending: Default::default(),
@@ -138,6 +145,25 @@ pub fn run() {
             chat::complete_path,
             chat::search_messages,
             chat::decisions,
+            chat::list_checkpoints,
+            chat::rollback_turn,
+            chat::git_summary,
+            chat::git_diff,
+            chat::list_models,
+            chat::set_model,
+            pane::pane_list,
+            pane::shell_open,
+            pane::shell_write,
+            pane::shell_resize,
+            pane::shell_snapshot,
+            pane::shell_kill,
+            pane::process_output,
+            pane::process_kill,
+            preview::preview_open,
+            preview::preview_close,
+            preview::preview_current,
+            preview::preview_reload,
+            preview::preview_bounds,
             mcp::mcp_status,
         ])
         .build(tauri::generate_context!())
@@ -146,6 +172,7 @@ pub fn run() {
             // Background commands must not outlive the app.
             if let RunEvent::Exit = event {
                 app.state::<chat::ChatState>().processes.kill_all();
+                app.state::<Arc<pane::Panes>>().kill_all();
             }
         });
 }

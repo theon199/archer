@@ -19,6 +19,12 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 - [x] `todo` and `clarify` tools
 - [x] Full-text session search (sidebar and `session_search` tool), backfilled on upgrade
 - [x] "About me" owner profile in the system prompt
+- [x] Per-turn checkpoints with "Files changed" diffs, Roll back this turn and `/rollback`; pruned after 30 days
+- [x] Git branch and dirty count in the chat header; `git_status`, `git_diff`, `git_log` tools
+- [x] `execute_code` (Python or Node) with timeout, output cap, scrubbed environment and a read-only tool helper
+- [x] Terminal pane (xterm.js on a PTY) with process tabs and `read_terminal`
+- [x] Preview pane (child webview) with `preview_open`, `preview_close`, `preview_read`
+- [x] Slash commands `/rollback`, `/diff`, `/clear`, `/new`, `/model` with autocomplete
 
 ## To verify with real services
 
@@ -27,6 +33,7 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 - [ ] A real MCP server (for example `uvx mcp-server-time`)
 - [ ] Keychain storage on each platform
 - [ ] Terminal and process tools on Windows (`cmd /C` and `taskkill /T` are untested)
+- [ ] Terminal pane, preview pane and slash commands clicked through in the running app (the PTY, checkpoint, git and execute_code logic is covered by tests; the preview webview is not)
 
 ## Later
 

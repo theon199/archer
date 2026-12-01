@@ -357,3 +357,69 @@ button, input, textarea { font: inherit; color: inherit; }
 }
 .decision.failed .tool-dot { background: var(--error); }
 .decision-text { flex: none; font-weight: 500; }
+
+/* ---------- coding workspace: git, checkpoints, diffs, commands ---------- */
+.mono { font-family: var(--mono); }
+.spacer { flex: 1; }
+.git-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border-radius: 6px;
+  border: 1px solid var(--border); font-family: var(--mono); font-size: 11px; color: var(--fg);
+}
+.git-dirty { color: var(--warn); }
+.turn-notice { color: var(--ok); font-size: 13px; }
+.btn.danger { color: var(--error); border-color: var(--error); }
+.link-btn { border: 0; background: none; padding: 0 3px; cursor: pointer; color: var(--muted); font-size: 11px; }
+.link-btn:hover { color: var(--fg); }
+.link-btn.danger { color: var(--error); }
+.icon-btn.small { width: 24px; height: 24px; font-size: 13px; }
+.completions .muted { font-family: system-ui, sans-serif; }
+
+.files-changed { border: 1px solid var(--border); border-radius: 9px; background: var(--surface); font-size: 13px; overflow: hidden; }
+.files-changed.rolled { border-style: dashed; padding: 8px 10px; }
+.files-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 6px 6px 10px; font-weight: 500; }
+.file-change { border-top: 1px solid var(--border); }
+.file-change summary { display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer; list-style: none; min-width: 0; }
+.file-change summary::-webkit-details-marker { display: none; }
+.file-status { font-size: 11px; flex: none; width: 60px; color: var(--muted); }
+.file-status.created { color: var(--ok); }
+.file-status.deleted { color: var(--error); }
+.file-status.modified { color: var(--warn); }
+.diff {
+  margin: 0; padding: 8px 10px; overflow: auto; max-height: 420px; background: var(--code-bg);
+  font-family: var(--mono); font-size: 12px; line-height: 1.5;
+}
+.panel .diff { max-height: 65vh; border-radius: 8px; }
+.diff .add { color: var(--ok); }
+.diff .del { color: var(--error); }
+.diff .hunk { color: var(--muted); }
+
+/* ---------- terminal pane ---------- */
+.terminal-wrap[hidden] { display: none; }
+.terminal-pane { height: 280px; display: flex; flex-direction: column; border-top: 1px solid var(--border); background: var(--code-bg); }
+.terminal-tabs { display: flex; align-items: center; gap: 2px; padding: 3px 6px; border-bottom: 1px solid var(--border); background: var(--sidebar); min-width: 0; overflow-x: auto; }
+.terminal-tab { display: flex; align-items: center; border-radius: 6px; max-width: 220px; flex: none; }
+.terminal-tab.active { background: var(--hover); }
+.terminal-tab.exited .terminal-tab-name { text-decoration: line-through; }
+.terminal-tab-name {
+  border: 0; background: none; cursor: pointer; padding: 4px 8px; font-size: 12px; color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono);
+}
+.terminal-tab.active .terminal-tab-name { color: var(--fg); }
+.terminal-tab-close { border: 0; background: none; cursor: pointer; color: var(--muted); font-size: 10px; padding: 4px 6px 4px 0; }
+.terminal-tab-close:hover { color: var(--fg); }
+.terminal-close-choice { display: flex; align-items: center; padding-right: 4px; }
+.terminal-hidden {
+  height: 24px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface);
+  color: var(--muted); font-size: 12px; padding: 0 4px;
+}
+.terminal-error { color: var(--error); font-size: 12px; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.terminal-body { flex: 1; min-height: 0; padding: 4px 0 0 8px; }
+.xterm-box { height: 100%; }
+
+/* ---------- preview pane ---------- */
+.app.with-preview { grid-template-columns: 248px minmax(360px, 1fr) minmax(320px, 42%); }
+.preview-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border); background: var(--surface); }
+.preview-bar { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 8px; border-bottom: 1px solid var(--border); }
+.preview-bar .text-input { flex: 1; min-width: 0; height: 28px; font-family: var(--mono); font-size: 12px; }
+.preview-error { margin: 6px 8px; }
+.preview-slot { flex: 1; min-height: 0; background: #fff; }

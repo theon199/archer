@@ -1,10 +1,13 @@
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { useCallback, useEffect, useState } from 'react'
 import * as api from './api.ts'
 import Chat from './Chat.tsx'
 import Journal from './Journal.tsx'
 import Memory from './Memory.tsx'
+import PreviewPane from './PreviewPane.tsx'
 import Settings, { type SettingsView } from './Settings.tsx'
+import TerminalPane from './TerminalPane.tsx'
 
 type PanelName = 'settings' | 'memory' | 'journal'
 
@@ -13,13 +16,28 @@ export default function App() {
   const [conversations, setConversations] = useState<api.Conversation[]>([])
   // `key` remounts Chat only when the user switches; a chat that creates its
   // own conversation keeps streaming while `activeId` updates for the sidebar.
-  const [view, setView] = useState<{ key: number; id: number | null }>({ key: 0, id: null })
+  // `folder` is the working folder for a new chat (`/clear` keeps the current one).
+  const [view, setView] = useState<{ key: number; id: number | null; folder: string | null }>({ key: 0, id: null, folder: null })
   const [activeId, setActiveId] = useState<number | null>(null)
   const [panel, setPanel] = useState<PanelName | null>(null)
   const [pendingMemories, setPendingMemories] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [hits, setHits] = useState<api.SearchHit[] | null>(null)
+  const [terminalOpen, setTerminalOpen] = useState(false)
+  const [terminalUsed, setTerminalUsed] = useState(false)
+  useEffect(() => {
+    if (terminalOpen) setTerminalUsed(true)
+  }, [terminalOpen])
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null)
+  const [chatFolder, setChatFolder] = useState<string | null>(null)
+
+  // The model can open or close the preview at any time.
+  useEffect(() => {
+    api.previewCurrent().then(setPreviewUrl, () => {})
+    const off = listen<string | null>('preview-changed', (e) => setPreviewUrl(e.payload))
+    return () => void off.then((f) => f())
+  }, [])
 
   useEffect(() => {
     const q = query.trim()
@@ -44,8 +62,8 @@ export default function App() {
     refresh()
   }, [refresh])
 
-  const open = useCallback((id: number | null) => {
-    setView((v) => ({ key: v.key + 1, id }))
+  const open = useCallback((id: number | null, folder: string | null = null) => {
+    setView((v) => ({ key: v.key + 1, id, folder }))
     setActiveId(id)
   }, [])
 
@@ -58,6 +76,9 @@ export default function App() {
       } else if (e.key === ',') {
         e.preventDefault()
         setPanel('settings')
+      } else if (e.key === '`') {
+        e.preventDefault()
+        setTerminalOpen((t) => !t)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -77,7 +98,7 @@ export default function App() {
   const closePanel = useCallback(() => setPanel(null), [])
 
   return (
-    <div className="app">
+    <div className={`app ${previewUrl ? 'with-preview' : ''}`}>
       <aside className="sidebar">
         <div className="sidebar-head" data-tauri-drag-region>
           <span className="brand">Archer</span>
@@ -128,6 +149,9 @@ export default function App() {
           <button className="btn ghost nav-btn" onClick={() => setPanel('journal')}>
             Journal
           </button>
+          <button className="btn ghost nav-btn" onClick={() => setTerminalOpen((t) => !t)} aria-pressed={terminalOpen}>
+            Terminal
+          </button>
           <button className="btn ghost nav-btn" onClick={() => setPanel('settings')} disabled={!settings}>
             <GearIcon /> Settings
           </button>
@@ -140,9 +164,12 @@ export default function App() {
           <Chat
             key={view.key}
             initialId={view.id}
-            initialFolder={conversations.find((c) => c.id === view.id)?.working_folder ?? null}
+            initialFolder={view.id === null ? view.folder : (conversations.find((c) => c.id === view.id)?.working_folder ?? null)}
             folders={[...new Set([...settings.approved_folders, ...settings.writable_folders])]}
             model={settings.model}
+            onFolderChange={setChatFolder}
+            onNewChat={(folder) => open(null, folder)}
+            onModelChange={(model) => setSettings((s) => (s ? { ...s, model } : s))}
             onCreated={(c) => {
               setActiveId(c.id)
               setConversations((cs) => [c, ...cs])
@@ -150,7 +177,14 @@ export default function App() {
             onActivity={refresh}
           />
         )}
+        {/* Stays mounted once opened, so collapsing keeps hidden tabs and scrollback. */}
+        {terminalUsed && (
+          <div className="terminal-wrap" hidden={!terminalOpen}>
+            <TerminalPane cwd={chatFolder} onCollapse={() => setTerminalOpen(false)} />
+          </div>
+        )}
       </main>
+      {previewUrl && <PreviewPane url={previewUrl} />}
 
       {panel === 'settings' && settings && (
         <Settings
