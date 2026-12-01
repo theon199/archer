@@ -1,18 +1,42 @@
 # Archer
 
-A local-first personal assistant for DGX Spark. V1 covers private chat, approved tools, notes, preference memory, and an action journal. The application is in development; the architecture documents define the target rather than certify that every feature already works.
+A private, local-first assistant as a native desktop app for macOS, Windows and Linux. It talks to any OpenAI-compatible model server, such as SGLang, vLLM or Ollama on a DGX Spark.
 
-- [Architecture and tooling research](docs/system-architecture.md)
-- [V1/V2/V3 roadmap](archer%20v1%20deepresearchplan.md)
-- [Current V1 to-do list and scope](docs/v1-todo.md) (single owner, private remote access)
-- [DGX overnight setup and quota-aware continuation](docs/dgx-overnight.md)
-- [Implementation assignment](docs/overnight-build-prompt.md)
-- [Goal text](docs/dgx-goal.txt)
+## What it does
 
-**Desktop rewrite (in progress):** a cross-platform Rust app (Tauri v2) lives in `crates/archer-core` (agent runtime, no UI deps) and `apps/desktop` (Tauri shell + React UI). Run `make desktop-dev`; CI builds macOS, Windows and Linux bundles. The Python `backend/` and `frontend/` stay until the desktop app reaches parity.
+- **Chat** with streaming replies, Markdown and code blocks, saved history, Stop and Regenerate.
+- **Tools** the model can use, each group switched on in Settings: read files in folders you approve, Markdown notes, web search (Tavily) and page fetching (public sites only), and any MCP server you add.
+- **Memory** the model can suggest; nothing is used until you approve it.
+- **Action journal** of every tool call, linked back to its chat.
 
-The existing backend uses uv and the frontend uses pnpm. See `Makefile` for development commands and `.env.example` for configuration. Review configuration and authentication before making services accessible outside the machine.
+Settings are stored in the app's config folder. API keys go in the OS keychain.
 
-For scheduled overnight coding, read the DGX setup guide first. The included runner is a Linux systemd wrapper around Codex CLI, not the app's native Scheduled feature. It requires a current CLI, your own ChatGPT login, and readable account limits. It checks for a 15% usage reserve and resumes the saved session after eligibility returns; the default execution window is 12 hours.
+## Layout
 
-Detailed verification receipts and screenshots referenced in some runbooks are retained locally under `docs/evidence/` and are not included in the public repository.
+- `crates/archer-core`: the agent runtime (model client, agent loop, tools, MCP, SQLite store). No UI code, so a CLI or server could reuse it.
+- `apps/desktop`: the Tauri v2 shell (`src-tauri`) and React UI (`src`).
+- `.github/workflows/desktop.yml`: CI that tests and builds unsigned bundles for all three platforms.
+
+## Develop
+
+Needs Rust (stable), Node 22 and pnpm 10. On Linux, also the [Tauri system packages](https://v2.tauri.app/start/prerequisites/).
+
+```bash
+make dev    # run with hot reload
+make test   # Rust tests
+make build  # release bundle for this OS
+```
+
+To try the model client on its own:
+
+```bash
+ARCHER_BASE_URL=http://<host>:8080/v1 ARCHER_MODEL=<model> cargo run -p archer-core --example chat -- "Say hi"
+```
+
+For tool calling, the model server must have it enabled (for example SGLang's `--tool-call-parser`, or vLLM's `--enable-auto-tool-choice`).
+
+## Background
+
+- [Original architecture research](docs/system-architecture.md) and [V1/V2/V3 roadmap](archer%20v1%20deepresearchplan.md). Both describe the earlier FastAPI design; the desktop app replaced it.
+- [Current scope](docs/v1-todo.md)
+- [Unattended overnight coding on the DGX](docs/dgx-overnight.md)
