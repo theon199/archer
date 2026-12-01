@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "archer-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eventsource-stream",
  "futures-util",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "archer-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "archer-core",
  "serde",
