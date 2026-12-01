@@ -120,6 +120,8 @@ pub struct StoredMessage {
     pub tool_calls: Vec<ToolCall>,
     /// Tool results: which call this answers.
     pub tool_call_id: Option<String>,
+    /// Images on a user message, as `data:` URLs.
+    pub images: Vec<String>,
     pub created_at: i64,
 }
 
@@ -130,6 +132,7 @@ impl StoredMessage {
             content: self.content.clone(),
             tool_calls: self.tool_calls.clone(),
             tool_call_id: self.tool_call_id.clone(),
+            images: self.images.clone(),
         }
     }
 }
@@ -223,6 +226,8 @@ const MIGRATIONS: &[&str] = &[
          last_conversation_id INTEGER REFERENCES conversations(id) ON DELETE SET NULL,
          created_at INTEGER NOT NULL
      );",
+    // 6: images pasted into a user message, as a JSON array of data URLs.
+    "ALTER TABLE messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]';",
 ];
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -435,7 +440,7 @@ impl Store {
 
     pub fn messages(&self, conversation_id: i64) -> Result<Vec<StoredMessage>> {
         let mut q = self.db.prepare(
-            "SELECT id, role, content, reasoning, tool_calls, tool_call_id, created_at
+            "SELECT id, role, content, reasoning, tool_calls, tool_call_id, created_at, images
              FROM messages WHERE conversation_id = ?1 ORDER BY id",
         )?;
         q.query_map([conversation_id], |r| {
@@ -448,6 +453,7 @@ impl Store {
                 tool_calls: serde_json::from_str(&calls).unwrap_or_default(),
                 tool_call_id: r.get(5)?,
                 created_at: r.get(6)?,
+                images: serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default(),
             })
         })?
         .collect()
@@ -456,11 +462,12 @@ impl Store {
     pub fn add_message(&self, conversation_id: i64, message: &Message, reasoning: &str) -> Result<StoredMessage> {
         let now = now();
         let calls = serde_json::to_string(&message.tool_calls).expect("tool calls serialize");
+        let images = serde_json::to_string(&message.images).expect("images serialize");
         let tx = self.db.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO messages (conversation_id, role, content, reasoning, tool_calls, tool_call_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![conversation_id, role_name(message.role), message.content, reasoning, calls, message.tool_call_id, now],
+            "INSERT INTO messages (conversation_id, role, content, reasoning, tool_calls, tool_call_id, created_at, images)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![conversation_id, role_name(message.role), message.content, reasoning, calls, message.tool_call_id, now, images],
         )?;
         let id = tx.last_insert_rowid();
         tx.execute("UPDATE conversations SET updated_at = ?2 WHERE id = ?1", params![conversation_id, now])?;
@@ -472,6 +479,7 @@ impl Store {
             reasoning: reasoning.into(),
             tool_calls: message.tool_calls.clone(),
             tool_call_id: message.tool_call_id.clone(),
+            images: message.images.clone(),
             created_at: now,
         })
     }

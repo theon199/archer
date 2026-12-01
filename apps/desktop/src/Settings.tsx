@@ -18,6 +18,12 @@ export type SettingsView = {
   mcp_servers: McpServers
   has_api_key: boolean
   has_tavily_key: boolean
+  has_vision_key: boolean
+  vision: boolean
+  vision_base_url: string
+  vision_model: string
+  browser_cdp_url: string
+  browser_path: string
   tool_groups: [string, string][]
   notes_dir: string
   fallback_endpoints: FallbackEndpoint[]
@@ -55,6 +61,12 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
   // Keys: null = leave the stored key alone; '' = remove it; text = replace it.
   const [apiKey, setApiKey] = useState<string | null>(null)
   const [tavilyKey, setTavilyKey] = useState<string | null>(null)
+  const [visionKey, setVisionKey] = useState<string | null>(null)
+  const [vision, setVision] = useState(initial.vision)
+  const [visionUrl, setVisionUrl] = useState(initial.vision_base_url)
+  const [visionModel, setVisionModel] = useState(initial.vision_model)
+  const [cdpUrl, setCdpUrl] = useState(initial.browser_cdp_url)
+  const [browserPath, setBrowserPath] = useState(initial.browser_path)
   const [enabledTools, setEnabledTools] = useState(initial.enabled_tools)
   const [folders, setFolders] = useState(initial.approved_folders)
   const [writable, setWritable] = useState(initial.writable_folders)
@@ -101,6 +113,12 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
     model,
     api_key: apiKey,
     tavily_key: tavilyKey,
+    vision_key: visionKey,
+    vision,
+    vision_base_url: visionUrl,
+    vision_model: visionModel,
+    browser_cdp_url: cdpUrl,
+    browser_path: browserPath,
     enabled_tools: enabledTools,
     approved_folders: folders,
     writable_folders: writable,
@@ -319,6 +337,51 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
             stored={initial.has_tavily_key}
             hint="Enables web search with cited sources. Get a key at tavily.com."
           />
+
+          <div className="field">
+            <span>Images and vision</span>
+            <label className="toggle">
+              <input type="checkbox" checked={vision} onChange={(e) => setVision(e.target.checked)} />
+              Model accepts images
+            </label>
+            <small>
+              Turn on when the main model can see images (for example a Qwen-VL or Llama Vision model). Pasted images and screen
+              captures are then sent to it. When it is off, images are only accepted if a vision endpoint is set below.
+            </small>
+          </div>
+          <label className="field">
+            <span>Vision endpoint (optional)</span>
+            <input value={visionUrl} onChange={(e) => setVisionUrl(e.target.value)} placeholder="http://dgx:8081/v1" spellCheck={false} />
+            <small>A separate OpenAI-compatible server for the vision_analyze tool. Empty uses the main model.</small>
+          </label>
+          {visionUrl.trim() !== '' && (
+            <>
+              <label className="field">
+                <span>Vision model</span>
+                <input value={visionModel} onChange={(e) => setVisionModel(e.target.value)} placeholder={model || 'model name'} spellCheck={false} />
+              </label>
+              <SecretField
+                label="Vision endpoint API key"
+                value={visionKey}
+                onChange={setVisionKey}
+                stored={initial.has_vision_key}
+                hint="Leave empty if the server needs no key."
+              />
+            </>
+          )}
+
+          <label className="field">
+            <span>Browser DevTools URL (optional)</span>
+            <input value={cdpUrl} onChange={(e) => setCdpUrl(e.target.value)} placeholder="http://127.0.0.1:9222" spellCheck={false} />
+            <small>
+              Attach the browser tools to a browser you started with <code>--remote-debugging-port</code>. Empty launches an installed
+              Chrome, Chromium, Brave or Edge with its own Archer profile.
+            </small>
+          </label>
+          <label className="field">
+            <span>Browser program (optional)</span>
+            <input value={browserPath} onChange={(e) => setBrowserPath(e.target.value)} placeholder="Found automatically" spellCheck={false} />
+          </label>
 
           <HookList items={hooks} onChange={setHooks} events={initial.hook_events} />
 

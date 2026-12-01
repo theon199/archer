@@ -54,7 +54,8 @@ pub const DEFAULT_DENIED: &[&str] = &[
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ApprovalRequest {
-    /// `command`, `code`, `write`, `patch`, `skill` or `schedule`.
+    /// `command`, `code`, `write`, `patch`, `skill`, `schedule`, `browser`,
+    /// `browser_eval` or `screenshot`.
     pub kind: &'static str,
     pub folder: String,
     pub subject: String,
@@ -187,7 +188,8 @@ impl Guard {
         reply.as_str().map(String::from)
     }
 
-    fn record(&self, tool: &str, subject: &str, decision: &str) {
+    /// Writes one line to the decision journal.
+    pub fn record(&self, tool: &str, subject: &str, decision: &str) {
         if let Some(store) = &self.store {
             // ponytail: a failed journal write must not block the action itself.
             let _ = store.lock().unwrap().add_decision(self.conversation_id, tool, subject, decision);

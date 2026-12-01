@@ -32,6 +32,10 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 - [x] Personas: presets, default, per-chat switcher, `/persona`, `PERSONA.md`
 - [x] Provider fallback across endpoints in priority order, API key rotation on 429, notice of which endpoint answered
 - [x] Export one or all chats as Markdown or JSONL
+- [x] Browser tool group over CDP: browser discovery on macOS, Windows and Linux, launch with an Archer profile or attach by DevTools URL, open, navigate, read, click, type, scroll, screenshot, eval (approval) and dialogs
+- [x] Browser safety: http(s) only, no typing into password fields, approval for submit or purchase-looking clicks, every action journaled with its URL
+- [x] Image input: paste, drop and screen capture in the composer, thumbnails, OpenAI image content parts, "Model accepts images" toggle
+- [x] `vision_analyze` (main model or a separate vision endpoint) and the approval-gated `screenshot` tool
 
 ## To verify with real services
 
@@ -43,6 +47,12 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 - [ ] Terminal pane, preview pane and slash commands clicked through in the running app (the PTY, checkpoint, git and execute_code logic is covered by tests; the preview webview is not)
 - [ ] Subagents, a scheduled run and a fallback endpoint against the real DGX model (covered by mock-server tests; the new pages were checked rendering with mocked data, not clicked through with the real backend)
 - [ ] OS notification for a finished scheduled run on each platform (unsigned dev builds may not show them on macOS)
+
+- [ ] Images and `vision_analyze` against a real vision model (for example Qwen2.5-VL on the DGX). Content parts are covered by unit and mock-server tests only; no real vision model has seen an image yet
+- [ ] A separate vision endpoint answering `vision_analyze` (mock-server tested only)
+- [ ] Browser tools driven by the real model in the running app. The CDP layer passed a manual run against a real Chrome on macOS (`cargo test -p archer-core --test browser -- --ignored`: open, read, type, password refusal, approved submit click, alert, screenshot, eval, journal); Chromium, Brave, Edge, Windows and Linux discovery are covered by unit tests only, and attaching by DevTools URL is untested
+- [ ] Screen capture from the app on each platform: the macOS `screencapture` command was run on its own, not from the packaged app (which needs Screen Recording permission); Windows and Linux capture are untested
+- [ ] Paste, drop and Capture clicked through in the running Tauri app (checked rendering in the Vite UI with mocked data only)
 
 ## Later
 

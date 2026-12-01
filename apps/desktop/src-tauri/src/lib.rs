@@ -23,6 +23,7 @@ struct SettingsView {
     settings: Settings,
     has_api_key: bool,
     has_tavily_key: bool,
+    has_vision_key: bool,
     /// Every tool group, for the toggles: (id, label).
     tool_groups: &'static [(&'static str, &'static str)],
     notes_dir: PathBuf,
@@ -44,6 +45,9 @@ struct SettingsInput {
     /// Same convention as `api_key`.
     #[serde(default)]
     tavily_key: Option<String>,
+    /// Key for the separate vision endpoint; same convention as `api_key`.
+    #[serde(default)]
+    vision_key: Option<String>,
     /// Fallback endpoint id to key; same convention as `api_key` per entry.
     #[serde(default)]
     fallback_keys: HashMap<String, String>,
@@ -80,6 +84,7 @@ fn view(app: &AppHandle, settings: Settings) -> Result<SettingsView, String> {
         settings,
         has_api_key: config::load_api_key()?.is_some(),
         has_tavily_key: config::load_tavily_key()?.is_some(),
+        has_vision_key: config::load_vision_key()?.is_some(),
         tool_groups: GROUPS,
         notes_dir: notes_dir(app)?,
         fallback_keys,
@@ -104,6 +109,9 @@ fn save_settings(app: AppHandle, input: SettingsInput) -> Result<SettingsView, S
     }
     if let Some(key) = &input.tavily_key {
         config::store_tavily_key(key)?;
+    }
+    if let Some(key) = &input.vision_key {
+        config::store_vision_key(key)?;
     }
     for (id, key) in &input.fallback_keys {
         if settings.fallback_endpoints.iter().any(|f| f.id == *id) {
@@ -161,6 +169,7 @@ pub fn run() {
             app.manage(archer_core::subagents::Subagents::new(store, runner));
             background::start_scheduler(app.handle().clone());
             app.manage(mcp::McpState::default());
+            app.manage(Arc::new(archer_core::tools::browser::Browser::new(dir.join("browser-profile"), dir.join("captures"))));
             // A broken settings file shouldn't stop the app; Settings will show the error.
             if let Ok(settings) = Settings::load(&config_dir(app.handle())?) {
                 mcp::apply(app.handle(), settings.enabled_tools.iter().any(|t| t == "mcp"), &settings.mcp_servers);
@@ -195,6 +204,7 @@ pub fn run() {
             chat::git_diff,
             chat::list_models,
             chat::set_model,
+            chat::capture_screen,
             pane::pane_list,
             pane::shell_open,
             pane::shell_write,
@@ -233,6 +243,7 @@ pub fn run() {
             if let RunEvent::Exit = event {
                 app.state::<chat::ChatState>().processes.kill_all();
                 app.state::<Arc<pane::Panes>>().kill_all();
+                app.state::<Arc<archer_core::tools::browser::Browser>>().shutdown();
             }
         });
 }

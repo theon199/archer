@@ -17,6 +17,7 @@ const FILE: &str = "settings.json";
 const KEYRING_SERVICE: &str = "dev.archer.desktop";
 const KEYRING_USER: &str = "api-key";
 const TAVILY_USER: &str = "tavily-api-key";
+const VISION_USER: &str = "vision-api-key";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -47,6 +48,16 @@ pub struct Settings {
     pub hooks: Vec<Hook>,
     /// Skill folder names the model is not told about.
     pub disabled_skills: Vec<String>,
+    /// The main model accepts images (pasted images go to it as content parts).
+    pub vision: bool,
+    /// A separate endpoint for `vision_analyze`; empty uses the main model when `vision` is on.
+    pub vision_base_url: String,
+    /// Model for the vision endpoint; empty uses the main model's name.
+    pub vision_model: String,
+    /// Attach the browser tools to this DevTools URL (`http://127.0.0.1:9222`) instead of launching one.
+    pub browser_cdp_url: String,
+    /// Browser executable to launch; empty finds Chrome, Chromium, Brave or Edge.
+    pub browser_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -96,6 +107,11 @@ impl Default for Settings {
             default_persona: String::new(),
             hooks: Vec::new(),
             disabled_skills: Vec::new(),
+            vision: false,
+            vision_base_url: String::new(),
+            vision_model: String::new(),
+            browser_cdp_url: String::new(),
+            browser_path: String::new(),
         }
     }
 }
@@ -158,6 +174,13 @@ impl Settings {
             self.default_persona.clear();
         }
         crate::hooks::normalize(&mut self.hooks);
+        self.vision_base_url = self.vision_base_url.trim().trim_end_matches('/').to_string();
+        self.vision_model = self.vision_model.trim().to_string();
+        if !self.vision_base_url.is_empty() {
+            check_url(&self.vision_base_url, "Vision endpoint")?;
+        }
+        self.browser_cdp_url = self.browser_cdp_url.trim().to_string();
+        self.browser_path = self.browser_path.trim().to_string();
         Ok(self)
     }
 
@@ -178,6 +201,22 @@ impl Settings {
         Ok(ChatClient::with_fallbacks(endpoints))
     }
 
+    /// The client for `vision_analyze`: the separate vision endpoint when set,
+    /// else the main one when its model accepts images, else none.
+    pub fn vision_client(&self, main_key: Option<String>) -> Result<Option<ChatClient>, String> {
+        if !self.vision_base_url.is_empty() {
+            let model = if self.vision_model.is_empty() { self.model.clone() } else { self.vision_model.clone() };
+            let api_key = load_secret(VISION_USER)?;
+            return Ok(Some(ChatClient::new(Endpoint { base_url: self.vision_base_url.clone(), api_key, model })));
+        }
+        Ok(self.vision.then(|| ChatClient::new(self.endpoint(main_key))))
+    }
+
+    /// Images can be sent at all: the main model sees them, or `vision_analyze` can.
+    pub fn accepts_images(&self) -> bool {
+        self.vision || !self.vision_base_url.is_empty()
+    }
+
     pub fn tool_config(&self, notes_dir: PathBuf) -> ToolConfig {
         ToolConfig {
             enabled: self.enabled_tools.clone(),
@@ -186,6 +225,7 @@ impl Settings {
             allowed_commands: self.allowed_commands.clone(),
             denied_patterns: self.denied_patterns.clone(),
             notes_dir,
+            browser_settings: crate::tools::browser::BrowserSettings { cdp_url: self.browser_cdp_url.clone(), path: self.browser_path.clone() },
             ..ToolConfig::default()
         }
     }
@@ -239,6 +279,14 @@ pub fn load_tavily_key() -> Result<Option<String>, String> {
 /// Empty or whitespace removes the stored key.
 pub fn store_api_key(key: &str) -> Result<(), String> {
     store_secret(KEYRING_USER, key)
+}
+
+pub fn load_vision_key() -> Result<Option<String>, String> {
+    load_secret(VISION_USER)
+}
+
+pub fn store_vision_key(key: &str) -> Result<(), String> {
+    store_secret(VISION_USER, key)
 }
 
 pub fn store_tavily_key(key: &str) -> Result<(), String> {

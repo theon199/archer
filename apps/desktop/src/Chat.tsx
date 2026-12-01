@@ -10,6 +10,8 @@ type Props = {
   /** Approved and writable folders, the choices for a working folder. */
   folders: string[]
   model: string
+  /** Images can be sent: the model sees them, or a vision endpoint is set. */
+  acceptsImages: boolean
   onCreated: (c: api.Conversation) => void
   onActivity: () => void
   /** The chat's working folder changed (new shells start there). */
@@ -51,6 +53,7 @@ function applyEvent(msgs: api.StoredMessage[], e: api.AgentEvent, nextId: () => 
     reasoning: '',
     tool_calls: [],
     tool_call_id: null,
+    images: [],
     created_at: Date.now(),
   })
   const withLast = (f: (m: api.StoredMessage) => api.StoredMessage) =>
@@ -97,6 +100,8 @@ export default function Chat(props: Props) {
   const [requestId, setRequestId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
+  const [images, setImages] = useState<string[]>([])
+  const [capturing, setCapturing] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
   const input = useRef<HTMLTextAreaElement>(null)
@@ -315,11 +320,53 @@ export default function Chat(props: Props) {
     if (conversationId !== null) await api.setPersona(conversationId, name)
   }
 
+  /** Reads pasted or dropped image files into data: URLs for the composer. */
+  function addImageFiles(files: File[]) {
+    const picked = files.filter((f) => f.type.startsWith('image/'))
+    if (picked.length === 0) return false
+    if (!props.acceptsImages) {
+      setError('The current model is not marked as able to see images. Turn on "Model accepts images" or set a vision endpoint in Settings.')
+      return true
+    }
+    for (const f of picked) {
+      if (f.size > 20_000_000) {
+        setError(`${f.name || 'Image'} is over 20 MB.`)
+        continue
+      }
+      const reader = new FileReader()
+      reader.onload = () => typeof reader.result === 'string' && setImages((list) => [...list, reader.result as string])
+      reader.readAsDataURL(f)
+    }
+    return true
+  }
+
+  async function capture(window: boolean) {
+    if (!props.acceptsImages) {
+      setError('The current model is not marked as able to see images. Turn on "Model accepts images" or set a vision endpoint in Settings.')
+      return
+    }
+    setCapturing(true)
+    try {
+      const url = await api.captureScreen(window)
+      setImages((list) => [...list, url])
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setCapturing(false)
+    }
+  }
+
   async function send() {
     const text = draft.trim()
-    if (!text || requestId || selfRunning) return
+    if ((!text && images.length === 0) || requestId || selfRunning) return
     setError(null)
     setNotice(null)
+    if (images.length > 0 && !props.acceptsImages) {
+      return setError('The current model is not marked as able to see images, so nothing was sent. Turn on "Model accepts images" or set a vision endpoint in Settings, or remove the images.')
+    }
+    if (images.length > 0 && kind === 'subagent') {
+      return setError('Images can only be sent in chats you started, not to a subagent.')
+    }
     if (text.startsWith('/') && !text.includes('\n')) {
       try {
         if (await runCommand(text)) return setDraft('')
@@ -341,8 +388,9 @@ export default function Chat(props: Props) {
       return
     }
     try {
-      const sent = await api.sendMessage(conversationId, text, folder)
+      const sent = await api.sendMessage(conversationId, text, folder, images)
       setDraft('')
+      setImages([])
       setMessages((m) => [...m, sent.message])
       if (conversationId === null) {
         setConversationId(sent.conversation.id)
@@ -532,6 +580,12 @@ export default function Chat(props: Props) {
           e.preventDefault()
           void send()
         }}
+        onDragOver={(e) => {
+          if ([...e.dataTransfer.items].some((i) => i.type.startsWith('image/'))) e.preventDefault()
+        }}
+        onDrop={(e) => {
+          if (addImageFiles([...e.dataTransfer.files])) e.preventDefault()
+        }}
       >
         <div className="composer-input">
           {slash.items.length > 0 && (
@@ -583,8 +637,23 @@ export default function Chat(props: Props) {
               ))}
             </div>
           )}
+          {images.length > 0 && (
+            <div className="thumbs">
+              {images.map((src, i) => (
+                <span key={i} className="thumb">
+                  <img src={src} alt={`Attached image ${i + 1}`} />
+                  <button type="button" aria-label={`Remove image ${i + 1}`} onClick={() => setImages((l) => l.filter((_, j) => j !== i))}>
+                    ✕
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
           <textarea
             ref={input}
+            onPaste={(e) => {
+              if (addImageFiles([...e.clipboardData.files])) e.preventDefault()
+            }}
             value={draft}
             onChange={(e) => {
               setDraft(e.target.value)
@@ -593,12 +662,22 @@ export default function Chat(props: Props) {
             onSelect={(e) => complete.onCaret(e.currentTarget)}
             onBlur={complete.close}
             onKeyDown={onKeyDown}
-            placeholder={model ? 'Message Archer… (@ to attach, / for commands)' : 'Set a model in Settings first'}
+            placeholder={model ? 'Message Archer… (@ to attach, / for commands, paste or drop images)' : 'Set a model in Settings first'}
             rows={1}
             autoFocus
             aria-label="Message"
           />
         </div>
+        <button
+          type="button"
+          className="btn ghost"
+          disabled={capturing || busy}
+          onClick={(e) => void capture(e.shiftKey)}
+          title="Capture the screen and attach it. Shift-click to pick a window."
+          aria-label="Capture screen"
+        >
+          {capturing ? 'Capturing…' : 'Capture'}
+        </button>
         {busy ? (
           <button
             type="button"
@@ -608,7 +687,7 @@ export default function Chat(props: Props) {
             Stop
           </button>
         ) : (
-          <button type="submit" className="btn primary" disabled={!draft.trim() || !model}>
+          <button type="submit" className="btn primary" disabled={(!draft.trim() && images.length === 0) || !model}>
             Send
           </button>
         )}
@@ -730,6 +809,15 @@ function MessageView(props: {
     return (
       <div className="msg user">
         <div className="bubble">
+          {m.images.length > 0 && (
+            <div className="thumbs">
+              {m.images.map((src, i) => (
+                <span key={i} className="thumb">
+                  <img src={src} alt={`Image ${i + 1}`} />
+                </span>
+              ))}
+            </div>
+          )}
           {text}
           {refs.length > 0 && (
             <div className="chips">
@@ -890,6 +978,9 @@ const APPROVAL_TITLES = {
   patch: 'Edit file?',
   skill: 'Save skill?',
   schedule: 'Save scheduled task?',
+  browser: 'Click in the browser?',
+  browser_eval: 'Run JavaScript in the browser?',
+  screenshot: 'Capture the screen?',
 }
 
 /** An approval or question from a turn running in the background. */
@@ -950,9 +1041,10 @@ function ApprovalCard({ request, onAnswer }: { request: api.ApprovalRequest; onA
       <div className="prompt-title">{APPROVAL_TITLES[request.kind]}</div>
       <pre className="prompt-subject">{request.subject}</pre>
       {(request.kind === 'command' || request.kind === 'code') && <div className="muted small-text">in {request.folder}</div>}
+      {(request.kind === 'browser' || request.kind === 'browser_eval') && <div className="muted small-text">on {request.folder}</div>}
       {request.detail && (
-        <details className="prompt-detail" open={request.kind === 'code'}>
-          <summary>{request.kind === 'patch' ? 'Show change' : request.kind === 'code' ? 'Script' : 'Show content'}</summary>
+        <details className="prompt-detail" open={request.kind === 'code' || request.kind === 'browser_eval' || request.kind === 'browser'}>
+          <summary>{request.kind === 'patch' ? 'Show change' : request.kind === 'code' || request.kind === 'browser_eval' ? 'Script' : request.kind === 'browser' ? 'Details' : 'Show content'}</summary>
           <pre>{request.detail}</pre>
         </details>
       )}

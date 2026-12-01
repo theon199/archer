@@ -131,12 +131,20 @@ pub async fn send_message(
     conversation_id: Option<i64>,
     content: String,
     working_folder: Option<String>,
+    images: Option<Vec<String>>,
 ) -> Result<Sent, String> {
     let content = content.trim();
-    if content.is_empty() {
+    let images = images.unwrap_or_default();
+    if content.is_empty() && images.is_empty() {
         return Err("message is empty".into());
     }
     let settings = load_settings(&app)?;
+    if !images.is_empty() && !settings.accepts_images() {
+        return Err("The current model is not marked as able to see images, so they were not sent. Turn on \"Model accepts images\" or set a vision endpoint in Settings.".into());
+    }
+    if let Some(bad) = images.iter().find(|i| !i.starts_with("data:image/")) {
+        return Err(format!("not an image: {}", bad.chars().take(40).collect::<String>()));
+    }
     let existing = match conversation_id {
         Some(id) => Some(
             db(state.store.lock().unwrap().conversations())?.into_iter().find(|c| c.id == id).ok_or("conversation no longer exists")?,
@@ -154,7 +162,7 @@ pub async fn send_message(
     let conversation = match existing {
         Some(c) => c,
         None => {
-            let mut c = db(store.create_conversation(content))?;
+            let mut c = db(store.create_conversation(if content.is_empty() { "Image" } else { content }))?;
             // Saved as chosen (it matches the Settings entry); checked again on every use.
             if let Some(f) = chosen {
                 db(store.set_working_folder(c.id, Some(&f)))?;
@@ -163,7 +171,7 @@ pub async fn send_message(
             c
         }
     };
-    let message = db(store.add_message(conversation.id, &Message::user(full), ""))?;
+    let message = db(store.add_message(conversation.id, &Message::user_with_images(full, images), ""))?;
     Ok(Sent { conversation, message })
 }
 
@@ -296,6 +304,9 @@ pub(crate) async fn run_turn(
         tool_config.subagents = Some(app.state::<Arc<Subagents>>().inner().clone());
         tool_config.runner = Some(Arc::new(crate::background::DesktopRunner { app: app.clone() }));
     }
+    tool_config.browser = Some(app.state::<Arc<archer_core::tools::browser::Browser>>().inner().clone());
+    tool_config.captures_dir = Some(captures_dir(app)?);
+    tool_config.vision_client = settings.vision_client(config::load_api_key()?)?;
     let mut extra = if tool_config.enabled("mcp") { app.state::<McpState>().hub().tools() } else { vec![] };
     if tool_config.enabled("terminal") {
         let roots = Arc::new(roots.clone());
@@ -336,7 +347,19 @@ pub(crate) async fn run_turn(
             },
         });
         let first = !saved.iter().any(|m| m.role == Role::Assistant);
-        (std::iter::once(system).chain(saved.iter().map(StoredMessage::to_message)).collect(), first)
+        let mut seen = 0;
+        let history = saved.iter().map(|m| {
+            let mut msg = m.to_message();
+            if !settings.vision && !msg.images.is_empty() {
+                msg.content.push_str(&image_note(seen, msg.images.len()));
+                seen += msg.images.len();
+                msg.images.clear();
+            } else {
+                seen += msg.images.len();
+            }
+            msg
+        });
+        (std::iter::once(system).chain(history).collect(), first)
     };
     let tools = Registry::new(&tool_config, extra);
     let hook_payload = |event: &str| {
@@ -373,6 +396,28 @@ pub(crate) async fn run_turn(
         let _ = hooks::run(&settings.hooks, "turn_end", &payload, folder.as_deref()).await;
     }
     Ok(TurnResult { messages, error: outcome.error, stopped: outcome.stopped })
+}
+
+/// What a model that can't see images is told in place of `count` images,
+/// numbered after the `before` earlier ones in the chat.
+fn image_note(before: usize, count: usize) -> String {
+    let ids: Vec<String> = (before + 1..=before + count).map(|n| format!("attachment:{n}")).collect();
+    format!(
+        "\n\n[The owner attached {count} image(s) here. You cannot see images directly; call vision_analyze with image {} to look at them.]",
+        ids.join(", ")
+    )
+}
+
+fn captures_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("captures"))
+}
+
+/// Captures the screen (or, with `window`, a window the owner clicks) for the
+/// composer, as a `data:` URL.
+#[tauri::command]
+pub async fn capture_screen(app: AppHandle, window: bool) -> Result<String, String> {
+    let path = archer_core::tools::vision::capture(&captures_dir(&app)?, window).await?;
+    archer_core::llm::image_data_url(&std::fs::read(&path).map_err(|e| e.to_string())?)
 }
 
 /// Picks the persona for one chat; `None` goes back to the default.

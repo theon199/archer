@@ -21,6 +21,8 @@ export type StoredMessage = {
   reasoning: string
   tool_calls: ToolCall[]
   tool_call_id: string | null
+  /** Images on a user message, as data: URLs. */
+  images: string[]
   created_at: number
 }
 export type AgentEvent =
@@ -37,8 +39,8 @@ export type AgentEvent =
   | { type: 'notice'; text: string }
 
 export type ApprovalRequest = {
-  kind: 'command' | 'code' | 'write' | 'patch' | 'skill' | 'schedule'
-  /** Folder the command runs in, or the file's folder. */
+  kind: 'command' | 'code' | 'write' | 'patch' | 'skill' | 'schedule' | 'browser' | 'browser_eval' | 'screenshot'
+  /** Folder the command runs in, the file's folder, or the page URL for browser actions. */
   folder: string
   /** The command line, or the file path. */
   subject: string
@@ -77,8 +79,10 @@ export const getMessages = (conversationId: number) => invoke<StoredMessage[]>('
 export const deleteConversation = (conversationId: number) => invoke<void>('delete_conversation', { conversationId })
 /** `@` references in `content` are expanded and attached by the backend; it rejects the send if one can't be read.
  * `workingFolder` is only used when this starts a new conversation. */
-export const sendMessage = (conversationId: number | null, content: string, workingFolder: string | null) =>
-  invoke<{ conversation: Conversation; message: StoredMessage }>('send_message', { conversationId, content, workingFolder })
+export const sendMessage = (conversationId: number | null, content: string, workingFolder: string | null, images: string[] = []) =>
+  invoke<{ conversation: Conversation; message: StoredMessage }>('send_message', { conversationId, content, workingFolder, images })
+/** Captures the screen, or a window the owner clicks, as a data: URL. */
+export const captureScreen = (window: boolean) => invoke<string>('capture_screen', { window })
 export const setWorkingFolder = (conversationId: number, folder: string | null) =>
   invoke<Conversation>('set_working_folder', { conversationId, folder })
 /** Paths of the project context files (ARCHER.md, AGENTS.md, ...) that would be loaded for this folder. */
@@ -250,6 +254,17 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   schedule: ['Schedule', 'action'],
   skill_view: ['Loaded skill', 'name'],
   skill_manage: ['Saved skill', 'name'],
+  browser_open: ['Opened tab', 'url'],
+  browser_navigate: ['Browsed to', 'url'],
+  browser_read: ['Read page', ''],
+  browser_click: ['Clicked', ''],
+  browser_type: ['Typed', 'text'],
+  browser_scroll: ['Scrolled', 'direction'],
+  browser_screenshot: ['Page screenshot', ''],
+  browser_eval: ['Ran page script', ''],
+  browser_dialog: ['Answered dialog', ''],
+  vision_analyze: ['Looked at image', 'question'],
+  screenshot: ['Captured screen', 'target'],
 }
 
 /** Must match `parse_refs` in archer-core context.rs: whitespace-separated tokens starting with `@`, trailing

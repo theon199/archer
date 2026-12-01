@@ -88,6 +88,9 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
+    /// Images on a user message, as `data:` URLs. Sent as image content parts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -146,7 +149,7 @@ impl ToolSpec {
 
 impl Message {
     fn plain(role: Role, content: impl Into<String>) -> Self {
-        Self { role, content: content.into(), tool_calls: vec![], tool_call_id: None }
+        Self { role, content: content.into(), tool_calls: vec![], tool_call_id: None, images: vec![] }
     }
     pub fn system(content: impl Into<String>) -> Self {
         Self::plain(Role::System, content)
@@ -157,10 +160,50 @@ impl Message {
     pub fn assistant(content: impl Into<String>) -> Self {
         Self::plain(Role::Assistant, content)
     }
+    pub fn user_with_images(content: impl Into<String>, images: Vec<String>) -> Self {
+        Self { images, ..Self::plain(Role::User, content) }
+    }
     pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
         Self { tool_call_id: Some(tool_call_id.into()), ..Self::plain(Role::Tool, content) }
     }
 }
+
+/// The message as the server expects it. Plain messages keep string
+/// content; a message with images gets an array of OpenAI-style content
+/// parts: the text first, then one `image_url` part per image.
+pub fn wire(m: &Message) -> serde_json::Value {
+    let mut v = serde_json::to_value(m).expect("message serializes");
+    let obj = v.as_object_mut().expect("message is an object");
+    if let Some(serde_json::Value::Array(images)) = obj.remove("images") {
+        let mut parts = vec![];
+        if !m.content.is_empty() {
+            parts.push(serde_json::json!({ "type": "text", "text": m.content }));
+        }
+        parts.extend(images.into_iter().map(|url| serde_json::json!({ "type": "image_url", "image_url": { "url": url } })));
+        obj.insert("content".into(), serde_json::Value::Array(parts));
+    }
+    v
+}
+
+/// Reads an image file as a `data:` URL, refusing anything that is not a
+/// PNG, JPEG, GIF or WebP or is over `MAX_IMAGE_BYTES`.
+pub fn image_data_url(bytes: &[u8]) -> std::result::Result<String, String> {
+    use base64::Engine;
+    if bytes.len() > MAX_IMAGE_BYTES {
+        return Err(format!("image is {} MB; the limit is {} MB", bytes.len() / 1_000_000, MAX_IMAGE_BYTES / 1_000_000));
+    }
+    let mime = match bytes {
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [0xFF, 0xD8, 0xFF, ..] => "image/jpeg",
+        [b'G', b'I', b'F', b'8', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        _ => return Err("not a PNG, JPEG, GIF or WebP image".into()),
+    };
+    Ok(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
+/// Larger images are refused rather than sent, since most servers reject them anyway.
+pub const MAX_IMAGE_BYTES: usize = 20_000_000;
 
 /// One streamed fragment. Reasoning models (DeepSeek R1, Qwen3 thinking)
 /// send their thinking as `reasoning_content`, separate from the answer.
@@ -305,7 +348,8 @@ impl ChatClient {
 
     async fn post_chat(&self, ep: &Endpoint, key: Option<&str>, messages: &[Message], tools: &[ToolSpec], stream: bool) -> Result<reqwest::Response> {
         let url = url(ep, "chat/completions");
-        let body = ChatRequest { model: &ep.model, messages, tools, stream };
+        let messages: Vec<serde_json::Value> = messages.iter().map(wire).collect();
+        let body = ChatRequest { model: &ep.model, messages: &messages, tools, stream };
         let mut req = self.http.post(&url).json(&body);
         if let Some(key) = key {
             req = req.bearer_auth(key);
@@ -374,7 +418,7 @@ fn protocol(e: reqwest::Error) -> Error {
 #[derive(Serialize)]
 struct ChatRequest<'a> {
     model: &'a str,
-    messages: &'a [Message],
+    messages: &'a [serde_json::Value],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     tools: &'a [ToolSpec],
     stream: bool,
@@ -435,4 +479,37 @@ struct ErrorBody {
 enum ErrorDetail {
     Object { message: String },
     Text(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn images_become_content_parts() {
+        let plain = wire(&Message::user("hi"));
+        assert_eq!(plain, serde_json::json!({ "role": "user", "content": "hi" }));
+
+        let m = Message::user_with_images("what is this?", vec!["data:image/png;base64,AAAA".into()]);
+        assert_eq!(
+            wire(&m),
+            serde_json::json!({ "role": "user", "content": [
+                { "type": "text", "text": "what is this?" },
+                { "type": "image_url", "image_url": { "url": "data:image/png;base64,AAAA" } },
+            ]})
+        );
+        let only = wire(&Message::user_with_images("", vec!["data:image/gif;base64,R0".into()]));
+        assert_eq!(only["content"].as_array().unwrap().len(), 1);
+        // Saved history keeps the images field so it round-trips.
+        let back: Message = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
+        assert_eq!(back, m);
+    }
+
+    #[test]
+    fn data_urls_sniff_the_format() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A];
+        assert_eq!(image_data_url(&png).unwrap(), "data:image/png;base64,iVBORw0K");
+        assert!(image_data_url(&[0xFF, 0xD8, 0xFF, 0xE0]).unwrap().starts_with("data:image/jpeg;"));
+        assert!(image_data_url(b"%PDF-1.7").is_err());
+    }
 }

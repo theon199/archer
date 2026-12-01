@@ -285,3 +285,23 @@ mod fallback {
         assert!(notice.contains("limited key 1 rate limited; limited key 2 rate limited"), "{notice}");
     }
 }
+
+#[tokio::test]
+async fn images_go_out_as_content_parts_without_an_images_field() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(|req: &Request| {
+            let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+            let m = &body["messages"][0];
+            assert!(m.get("images").is_none(), "internal field leaked: {m}");
+            assert_eq!(m["content"][0], json!({"type": "text", "text": "what is this?"}));
+            assert_eq!(m["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
+            ResponseTemplate::new(200).set_body_json(json!({"choices": [{"message": {"content": "a cat"}}]}))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+    let msg = Message::user_with_images("what is this?", vec!["data:image/png;base64,AAAA".into()]);
+    assert_eq!(client(&server, None).complete(&[msg]).await.unwrap(), "a cat");
+}

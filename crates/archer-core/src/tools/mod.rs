@@ -2,6 +2,7 @@
 //! function from arguments to text. Permission is per group: a disabled
 //! group's tools are never offered to the model.
 
+pub mod browser;
 pub mod code;
 pub mod files;
 pub mod git;
@@ -10,6 +11,7 @@ pub mod notes;
 pub mod safety;
 pub mod session;
 pub mod terminal;
+pub mod vision;
 pub mod web;
 
 use std::path::PathBuf;
@@ -38,6 +40,8 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("memory", "Suggest memories (you approve each one)"),
     ("history", "Search past chats"),
     ("mcp", "Use tools from MCP servers"),
+    ("browser", "Drive a local Chrome, Chromium, Brave or Edge (you approve submit or purchase clicks and scripts)"),
+    ("vision", "Look at images with the vision model and capture the screen (you approve each capture)"),
 ];
 
 #[derive(Default)]
@@ -75,6 +79,13 @@ pub struct ToolConfig {
     pub subagents: Option<Arc<crate::subagents::Subagents>>,
     /// Enables the `schedule` tool (with a store and a host).
     pub runner: Option<Arc<dyn crate::subagents::Runner>>,
+    /// Enables the browser tools (with the `browser` group).
+    pub browser: Option<Arc<browser::Browser>>,
+    pub browser_settings: browser::BrowserSettings,
+    /// Enables `vision_analyze`: the main client when the model accepts images, or a separate vision endpoint.
+    pub vision_client: Option<crate::llm::ChatClient>,
+    /// Where screenshots are saved. Enables `screenshot` (with a host).
+    pub captures_dir: Option<PathBuf>,
 }
 
 impl ToolConfig {
@@ -166,12 +177,33 @@ impl Registry {
             }
             tools.push(Box::new(terminal::Terminal {
                 roots: roots.clone(),
-                guard,
+                guard: guard.clone(),
                 working_folder: config.working_folder.clone(),
                 processes: config.processes.clone(),
             }));
             if let Some(pm) = &config.processes {
                 tools.push(Box::new(terminal::Process { processes: pm.clone() }));
+            }
+        }
+        if on("browser") {
+            if let Some(b) = &config.browser {
+                for kind in browser::KINDS {
+                    tools.push(Box::new(browser::BrowserTool { kind, browser: b.clone(), settings: config.browser_settings.clone(), guard: guard.clone() }));
+                }
+            }
+        }
+        if on("vision") {
+            if let (Some(client), Some(dir)) = (&config.vision_client, &config.captures_dir) {
+                tools.push(Box::new(vision::VisionAnalyze {
+                    client: client.clone(),
+                    roots: roots.clone(),
+                    captures_dir: dir.clone(),
+                    store: config.store.clone(),
+                    conversation_id: config.conversation_id,
+                }));
+            }
+            if let (Some(_), Some(dir)) = (&config.host, &config.captures_dir) {
+                tools.push(Box::new(vision::Screenshot { guard: guard.clone(), captures_dir: dir.clone() }));
             }
         }
         if on("notes") {

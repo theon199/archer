@@ -185,6 +185,7 @@ export default function App() {
             initialFolder={view.id === null ? view.folder : (conversations.find((c) => c.id === view.id)?.working_folder ?? null)}
             folders={[...new Set([...settings.approved_folders, ...settings.writable_folders])]}
             model={settings.model}
+            acceptsImages={settings.vision || settings.vision_base_url !== ''}
             onFolderChange={setChatFolder}
             onNewChat={(folder) => open(null, folder)}
             onModelChange={(model) => setSettings((s) => (s ? { ...s, model } : s))}
