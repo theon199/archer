@@ -1,15 +1,23 @@
 //! Chat commands: history from the store, agent progress streamed over a Tauri channel.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use archer_core::agent::{AgentEvent, run_agent};
 use archer_core::config::{self, Settings};
+use archer_core::context;
 use archer_core::llm::{ChatClient, Message};
-use archer_core::store::{Conversation, JournalEntry, Memory, MemoryStatus, Store, StoredMessage};
+use archer_core::store::{Conversation, Decision, JournalEntry, Memory, MemoryStatus, SearchHit, Store, StoredMessage};
+use archer_core::tools::files::{canonical_roots, resolve};
+use archer_core::tools::memory::{PromptContext, system_message};
+use archer_core::tools::safety::Host;
+use archer_core::tools::session::TodoItem;
+use archer_core::tools::terminal::ProcessManager;
 use archer_core::tools::Registry;
-use archer_core::tools::memory::system_message;
+use futures_util::future::BoxFuture;
 use serde::Serialize;
+use serde_json::Value;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use tokio::sync::oneshot;
@@ -17,11 +25,57 @@ use tokio::sync::oneshot;
 use crate::mcp::McpState;
 use crate::{config_dir, notes_dir};
 
+type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>;
+
 pub struct ChatState {
-    /// Shared with the `remember` tool, which writes while a turn runs.
+    /// Shared with tools that write while a turn runs (`remember`, `todo`, the decision journal).
     pub store: Arc<Mutex<Store>>,
     /// Running replies by client-chosen request id; sending stops one.
     pub active: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    /// Approvals and questions waiting for the owner, by prompt id.
+    pub pending: Pending,
+    /// Background commands; killed when the app quits.
+    pub processes: Arc<ProcessManager>,
+}
+
+/// Sends prompts to the chat window over the turn's channel and waits for `respond`.
+struct WindowHost {
+    channel: Channel<AgentEvent>,
+    pending: Pending,
+}
+
+impl Host for WindowHost {
+    fn ask(&self, id: &str, event: AgentEvent) -> BoxFuture<'static, Option<Value>> {
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().unwrap().insert(id.to_string(), tx);
+        let sent = self.channel.send(event).is_ok();
+        let (pending, id) = (self.pending.clone(), id.to_string());
+        Box::pin(async move {
+            let answer = if sent { rx.await.ok() } else { None };
+            pending.lock().unwrap().remove(&id);
+            answer
+        })
+    }
+
+    fn notify(&self, event: AgentEvent) {
+        let _ = self.channel.send(event);
+    }
+}
+
+/// Approved and writable folders, resolved. These bound every path the UI or model gives.
+fn read_roots(settings: &Settings) -> Vec<PathBuf> {
+    let all: Vec<PathBuf> = settings.approved_folders.iter().chain(&settings.writable_folders).cloned().collect();
+    canonical_roots(&all)
+}
+
+fn load_settings(app: &AppHandle) -> Result<Settings, String> {
+    Settings::load(&config_dir(app)?).map_err(|e| format!("could not read settings: {e}"))
+}
+
+/// A working folder must be an existing folder inside the approved ones.
+fn check_folder(settings: &Settings, folder: &str) -> Result<PathBuf, String> {
+    let dir = resolve(&read_roots(settings), folder)?;
+    if dir.is_dir() { Ok(dir) } else { Err(format!("{folder} is not a folder")) }
 }
 
 #[derive(Serialize)]
@@ -57,23 +111,102 @@ pub fn delete_conversation(state: State<ChatState>, conversation_id: i64) -> Res
     db(state.store.lock().unwrap().delete_conversation(conversation_id))
 }
 
-/// Saves the user's message, starting a conversation when `conversation_id` is absent.
+/// Saves the user's message with its `@` references attached, starting a
+/// conversation (in `working_folder`) when `conversation_id` is absent.
 #[tauri::command]
-pub fn send_message(state: State<ChatState>, conversation_id: Option<i64>, content: String) -> Result<Sent, String> {
+pub async fn send_message(
+    app: AppHandle,
+    state: State<'_, ChatState>,
+    conversation_id: Option<i64>,
+    content: String,
+    working_folder: Option<String>,
+) -> Result<Sent, String> {
     let content = content.trim();
     if content.is_empty() {
         return Err("message is empty".into());
     }
-    let store = state.store.lock().unwrap();
-    let conversation = match conversation_id {
-        Some(id) => db(store.conversations())?
-            .into_iter()
-            .find(|c| c.id == id)
-            .ok_or("conversation no longer exists")?,
-        None => db(store.create_conversation(content))?,
+    let settings = load_settings(&app)?;
+    let existing = match conversation_id {
+        Some(id) => Some(
+            db(state.store.lock().unwrap().conversations())?.into_iter().find(|c| c.id == id).ok_or("conversation no longer exists")?,
+        ),
+        None => None,
     };
-    let message = db(store.add_message(conversation.id, &Message::user(content), ""))?;
+    let chosen = existing.as_ref().map_or(working_folder.clone(), |c| c.working_folder.clone()).filter(|f| !f.is_empty());
+    let folder = match &chosen {
+        Some(f) => Some(check_folder(&settings, f)?),
+        None => None,
+    };
+    let full = context::expand_refs(content, &read_roots(&settings), folder.as_deref()).await?;
+
+    let store = state.store.lock().unwrap();
+    let conversation = match existing {
+        Some(c) => c,
+        None => {
+            let mut c = db(store.create_conversation(content))?;
+            // Saved as chosen (it matches the Settings entry); checked again on every use.
+            if let Some(f) = chosen {
+                db(store.set_working_folder(c.id, Some(&f)))?;
+                c.working_folder = Some(f);
+            }
+            c
+        }
+    };
+    let message = db(store.add_message(conversation.id, &Message::user(full), ""))?;
     Ok(Sent { conversation, message })
+}
+
+#[tauri::command]
+pub fn set_working_folder(
+    app: AppHandle,
+    state: State<ChatState>,
+    conversation_id: i64,
+    folder: Option<String>,
+) -> Result<Conversation, String> {
+    let folder = folder.filter(|f| !f.is_empty());
+    if let Some(f) = &folder {
+        check_folder(&load_settings(&app)?, f)?;
+    }
+    let store = state.store.lock().unwrap();
+    db(store.set_working_folder(conversation_id, folder.as_deref()))?;
+    db(store.conversations())?.into_iter().find(|c| c.id == conversation_id).ok_or_else(|| "conversation no longer exists".into())
+}
+
+#[tauri::command]
+pub fn context_files(app: AppHandle, folder: String) -> Result<Vec<String>, String> {
+    let settings = load_settings(&app)?;
+    let dir = check_folder(&settings, &folder)?;
+    Ok(context::load_context_files(&dir, &read_roots(&settings)).into_iter().map(|(p, _)| p.display().to_string()).collect())
+}
+
+#[tauri::command]
+pub fn get_todos(state: State<ChatState>, conversation_id: i64) -> Result<Vec<TodoItem>, String> {
+    db(state.store.lock().unwrap().todos(conversation_id))
+}
+
+/// Answers an approval or question. Unknown ids (already answered, turn over) are ignored.
+#[tauri::command]
+pub fn respond(state: State<ChatState>, id: String, value: Value) {
+    if let Some(tx) = state.pending.lock().unwrap().remove(&id) {
+        let _ = tx.send(value);
+    }
+}
+
+#[tauri::command]
+pub fn complete_path(app: AppHandle, working_folder: Option<String>, prefix: String) -> Result<Vec<String>, String> {
+    let settings = load_settings(&app)?;
+    let folder = working_folder.and_then(|f| check_folder(&settings, &f).ok());
+    Ok(context::complete_path(&read_roots(&settings), folder.as_deref(), &prefix))
+}
+
+#[tauri::command]
+pub fn search_messages(state: State<ChatState>, query: String) -> Result<Vec<SearchHit>, String> {
+    db(state.store.lock().unwrap().search_messages(&query, 30))
+}
+
+#[tauri::command]
+pub fn decisions(state: State<ChatState>, limit: Option<usize>) -> Result<Vec<Decision>, String> {
+    db(state.store.lock().unwrap().decisions(limit.unwrap_or(200).min(1000)))
 }
 
 /// Runs the agent on the conversation so far, streaming progress. With
@@ -88,14 +221,28 @@ pub async fn generate(
     regenerate: bool,
     on_event: Channel<AgentEvent>,
 ) -> Result<TurnResult, String> {
-    let settings = Settings::load(&config_dir(&app)?).map_err(|e| format!("could not read settings: {e}"))?;
+    let settings = load_settings(&app)?;
     if settings.model.is_empty() {
         return Err("Choose a model in Settings first.".into());
     }
     let client = ChatClient::new(settings.endpoint(config::load_api_key()?));
+    let roots = read_roots(&settings);
+    let conversation = db(state.store.lock().unwrap().conversations())?
+        .into_iter()
+        .find(|c| c.id == conversation_id)
+        .ok_or("conversation no longer exists")?;
+    // A folder removed from Settings since is quietly dropped rather than failing the turn.
+    let folder = conversation.working_folder.as_deref().and_then(|f| check_folder(&settings, f).ok());
+    let context_files = folder.as_deref().map(|f| context::load_context_files(f, &roots)).unwrap_or_default();
+
     let mut tool_config = settings.tool_config(notes_dir(&app)?);
     tool_config.tavily_key = config::load_tavily_key()?;
-    tool_config.memory_store = Some(state.store.clone());
+    tool_config.store = Some(state.store.clone());
+    tool_config.host = Some(Arc::new(WindowHost { channel: on_event.clone(), pending: state.pending.clone() }));
+    tool_config.conversation_id = Some(conversation_id);
+    tool_config.working_folder = folder.clone();
+    tool_config.settings_dir = Some(config_dir(&app)?);
+    tool_config.processes = Some(state.processes.clone());
     let mcp_tools = if tool_config.enabled("mcp") { mcp.hub().tools() } else { vec![] };
     let tools = Registry::new(&tool_config, mcp_tools);
 
@@ -104,9 +251,15 @@ pub async fn generate(
         if regenerate {
             db(store.truncate_after_last_user(conversation_id))?;
         }
-        // Approved memories ride along as a system message; the model never sees pending ones.
-        let system = system_message(&db(store.active_memories())?);
-        system.into_iter().chain(db(store.messages(conversation_id))?.iter().map(StoredMessage::to_message)).collect()
+        // Approved memories ride along in the system message; the model never sees pending ones.
+        let memories = db(store.active_memories())?;
+        let system = system_message(&PromptContext {
+            about_me: &settings.about_me,
+            memories: &memories,
+            working_folder: folder.as_deref(),
+            context_files: &context_files,
+        });
+        std::iter::once(system).chain(db(store.messages(conversation_id))?.iter().map(StoredMessage::to_message)).collect()
     };
 
     let (stop_tx, stop_rx) = oneshot::channel();
@@ -120,6 +273,8 @@ pub async fn generate(
     })
     .await;
     state.active.lock().unwrap().remove(&request_id);
+    // Prompts dropped by Stop never got an answer; forget them.
+    state.pending.lock().unwrap().retain(|_, tx| !tx.is_closed());
 
     // ponytail: saved once the turn ends; a crash mid-turn loses that turn only.
     let store = state.store.lock().unwrap();

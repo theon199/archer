@@ -43,13 +43,36 @@ impl Tool for Remember {
     }
 }
 
-/// System message carrying approved memories, or `None` when there are none.
-pub fn system_message(memories: &[String]) -> Option<Message> {
-    if memories.is_empty() {
-        return None;
+/// What goes into the system prompt besides the fixed introduction.
+#[derive(Default)]
+pub struct PromptContext<'a> {
+    pub about_me: &'a str,
+    pub memories: &'a [String],
+    pub working_folder: Option<&'a std::path::Path>,
+    /// (path, content) of project instruction files.
+    pub context_files: &'a [(std::path::PathBuf, String)],
+}
+
+/// The system message for a turn: who the owner is, approved memories, and
+/// the working folder with its instruction files.
+pub fn system_message(ctx: &PromptContext) -> Message {
+    let mut text = String::from("You are Archer, the owner's private assistant, running on their own computer.");
+    let about = ctx.about_me.trim();
+    if !about.is_empty() {
+        text.push_str(&format!("\n\nAbout the owner, in their own words:\n{about}"));
     }
-    let list: String = memories.iter().map(|m| format!("- {m}\n")).collect();
-    Some(Message::system(format!(
-        "You are Archer, the user's private assistant.\n\nThings the user has asked you to remember:\n{list}"
-    )))
+    if !ctx.memories.is_empty() {
+        let list: String = ctx.memories.iter().map(|m| format!("- {m}\n")).collect();
+        text.push_str(&format!("\n\nThings the owner has asked you to remember:\n{list}"));
+    }
+    if let Some(dir) = ctx.working_folder {
+        text.push_str(&format!(
+            "\n\nThis chat's working folder is {}. Relative paths and commands refer to it.",
+            dir.display()
+        ));
+    }
+    for (path, content) in ctx.context_files {
+        text.push_str(&format!("\n\nProject instructions from {}:\n{}", path.display(), content.trim()));
+    }
+    Message::system(text)
 }

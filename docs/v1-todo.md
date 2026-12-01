@@ -11,6 +11,14 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 - [x] Memory suggestions that need approval, and an action journal
 - [x] MCP servers over stdio
 - [x] CI builds for macOS, Windows and Linux
+- [x] File editing (`write_file`, `patch`, `search_files`) limited to writable folders
+- [x] Terminal and background processes, killed on quit
+- [x] Inline approvals with an allowlist, a deny list and every decision in the journal
+- [x] Working folder per chat with project context files
+- [x] `@` references with path autocomplete
+- [x] `todo` and `clarify` tools
+- [x] Full-text session search (sidebar and `session_search` tool), backfilled on upgrade
+- [x] "About me" owner profile in the system prompt
 
 ## To verify with real services
 
@@ -18,6 +26,7 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 - [ ] Web search with a real Tavily key
 - [ ] A real MCP server (for example `uvx mcp-server-time`)
 - [ ] Keychain storage on each platform
+- [ ] Terminal and process tools on Windows (`cmd /C` and `taskkill /T` are untested)
 
 ## Later
 

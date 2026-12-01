@@ -38,7 +38,7 @@ impl Tool for WebFetch {
     }
 }
 
-async fn fetch(raw: &str) -> ToolResult {
+pub async fn fetch(raw: &str) -> ToolResult {
     let url = Url::parse(raw.trim()).map_err(|e| format!("invalid URL: {e}"))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("only http and https URLs are allowed".into());

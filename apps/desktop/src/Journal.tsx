@@ -4,23 +4,38 @@ import Panel from './Panel.tsx'
 
 const time = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-/** Every tool call the assistant made, newest first, with a link back to its chat. */
+type Row = { kind: 'call'; entry: api.JournalEntry } | { kind: 'decision'; decision: api.Decision }
+const at = (r: Row) => (r.kind === 'call' ? r.entry.created_at : r.decision.created_at)
+
+/** Every tool call the assistant made and every approval decision, newest first, with links back to their chats. */
 export default function Journal({ onClose, onOpen }: { onClose: () => void; onOpen: (conversationId: number) => void }) {
-  const [entries, setEntries] = useState<api.JournalEntry[] | null>(null)
+  const [rows, setRows] = useState<Row[] | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    api.journal(300).then(setEntries, (e) => setError(String(e)))
+    Promise.all([api.journal(300), api.decisions(300)]).then(([calls, decisions]) => {
+      const all: Row[] = [
+        ...calls.map((entry) => ({ kind: 'call' as const, entry })),
+        ...decisions.map((decision) => ({ kind: 'decision' as const, decision })),
+      ]
+      // Decisions are saved as they happen, tool calls when the turn ends; on a tie the decision came first.
+      setRows(all.sort((a, b) => at(b) - at(a) || (a.kind === 'call' ? -1 : 1)))
+    }, (e) => setError(String(e)))
   }, [])
 
   return (
     <Panel title="Action journal" onClose={onClose} wide>
       <div className="panel-body">
-        <p className="muted small-text">Actions the assistant took, from chats you still have. Deleting a chat removes its entries.</p>
+        <p className="muted small-text">
+          Actions the assistant took and every approval decision, from chats you still have. Deleting a chat removes its
+          entries.
+        </p>
         {error && <p className="status error flush">{error}</p>}
-        {entries?.length === 0 && <p className="muted small-text">No actions yet.</p>}
+        {rows?.length === 0 && <p className="muted small-text">No actions yet.</p>}
         <ul className="journal">
-          {entries?.map((e, i) => {
+          {rows?.map((row, i) => {
+            if (row.kind === 'decision') return <DecisionRow key={`d-${i}`} d={row.decision} onOpen={onOpen} />
+            const e = row.entry
             const { label, subject } = api.describeCall(e.call)
             const state = e.result === null ? 'stopped' : e.result.startsWith('Error: ') ? 'failed' : 'done'
             return (
@@ -48,5 +63,24 @@ export default function Journal({ onClose, onOpen }: { onClose: () => void; onOp
         </ul>
       </div>
     </Panel>
+  )
+}
+
+function DecisionRow({ d, onOpen }: { d: api.Decision; onOpen: (conversationId: number) => void }) {
+  const refused = /^(denied|refused|not answered)/.test(d.decision)
+  return (
+    <li className={`decision ${refused ? 'failed' : 'done'}`}>
+      <span className="tool-dot" aria-hidden />
+      <span className="decision-text">{d.decision}</span>
+      <span className="tool-subject" title={d.subject}>
+        {d.tool}: {d.subject}
+      </span>
+      <span className="journal-time">{time.format(d.created_at)}</span>
+      {d.conversation_id !== null && (
+        <button className="btn ghost small-btn" onClick={() => onOpen(d.conversation_id!)}>
+          Open chat
+        </button>
+      )}
+    </li>
   )
 }

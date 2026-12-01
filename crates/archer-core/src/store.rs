@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 
 use crate::llm::{Message, Role, ToolCall};
+use crate::tools::session::TodoItem;
 
 pub use rusqlite::Error;
 pub type Result<T> = rusqlite::Result<T>;
@@ -16,6 +17,8 @@ pub struct Conversation {
     pub id: i64,
     pub title: String,
     pub updated_at: i64,
+    /// Folder the chat works in: project instructions, relative `@` paths, default terminal folder.
+    pub working_folder: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -85,6 +88,31 @@ const MIGRATIONS: &[&str] = &[
          status TEXT NOT NULL CHECK (status IN ('pending', 'active')),
          created_at INTEGER NOT NULL
      );",
+    // 4: working folder and todos per chat, approval decisions, full-text search.
+    // The index holds user and assistant text only (attachments stripped), not tool output.
+    "ALTER TABLE conversations ADD COLUMN working_folder TEXT;
+     ALTER TABLE conversations ADD COLUMN todos TEXT NOT NULL DEFAULT '[]';
+     CREATE TABLE decisions (
+         id INTEGER PRIMARY KEY,
+         conversation_id INTEGER REFERENCES conversations(id) ON DELETE CASCADE,
+         tool TEXT NOT NULL,
+         subject TEXT NOT NULL,
+         decision TEXT NOT NULL,
+         created_at INTEGER NOT NULL
+     );
+     CREATE VIRTUAL TABLE messages_fts USING fts5(content, tokenize = 'porter unicode61');
+     CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages
+     WHEN new.role IN ('user', 'assistant') AND new.content != '' BEGIN
+         INSERT INTO messages_fts (rowid, content) VALUES (new.id,
+             CASE WHEN instr(new.content, char(10, 10) || '<attachment ref=') > 0
+                  THEN substr(new.content, 1, instr(new.content, char(10, 10) || '<attachment ref=') - 1)
+                  ELSE new.content END);
+     END;
+     CREATE TRIGGER messages_fts_delete AFTER DELETE ON messages BEGIN
+         DELETE FROM messages_fts WHERE rowid = old.id;
+     END;
+     INSERT INTO messages_fts (rowid, content)
+         SELECT id, content FROM messages WHERE role IN ('user', 'assistant') AND content != '';",
 ];
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -100,6 +128,37 @@ pub struct Memory {
     pub content: String,
     pub status: MemoryStatus,
     pub created_at: i64,
+}
+
+/// An approval decision (or automatic allow/refuse) for the action journal.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Decision {
+    pub conversation_id: Option<i64>,
+    pub conversation_title: Option<String>,
+    pub created_at: i64,
+    pub tool: String,
+    pub subject: String,
+    pub decision: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct SearchHit {
+    pub conversation_id: i64,
+    pub conversation_title: String,
+    pub message_id: i64,
+    /// Matched words wrapped in `[` and `]`.
+    pub snippet: String,
+    pub created_at: i64,
+}
+
+/// Words of a free-text query as an FTS5 prefix query (`"word"*` ANDed), so
+/// owner or model input can never be a syntax error.
+fn fts_query(text: &str) -> String {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| format!("\"{w}\"*"))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// One tool call the assistant made, with its result, for the action journal.
@@ -144,8 +203,11 @@ impl Store {
 
     /// Most recently active first.
     pub fn conversations(&self) -> Result<Vec<Conversation>> {
-        let mut q = self.db.prepare("SELECT id, title, updated_at FROM conversations ORDER BY updated_at DESC, id DESC")?;
-        q.query_map([], |r| Ok(Conversation { id: r.get(0)?, title: r.get(1)?, updated_at: r.get(2)? }))?.collect()
+        let mut q = self
+            .db
+            .prepare("SELECT id, title, updated_at, working_folder FROM conversations ORDER BY updated_at DESC, id DESC")?;
+        q.query_map([], |r| Ok(Conversation { id: r.get(0)?, title: r.get(1)?, updated_at: r.get(2)?, working_folder: r.get(3)? }))?
+            .collect()
     }
 
     /// Title is derived from the opening message.
@@ -156,7 +218,76 @@ impl Store {
             "INSERT INTO conversations (title, created_at, updated_at) VALUES (?1, ?2, ?2)",
             params![title, now],
         )?;
-        Ok(Conversation { id: self.db.last_insert_rowid(), title, updated_at: now })
+        Ok(Conversation { id: self.db.last_insert_rowid(), title, updated_at: now, working_folder: None })
+    }
+
+    pub fn set_working_folder(&self, id: i64, folder: Option<&str>) -> Result<()> {
+        self.db.execute("UPDATE conversations SET working_folder = ?2 WHERE id = ?1", params![id, folder]).map(drop)
+    }
+
+    pub fn todos(&self, id: i64) -> Result<Vec<TodoItem>> {
+        let json: Option<String> = self.db.query_row("SELECT todos FROM conversations WHERE id = ?1", [id], |r| r.get(0)).optional()?;
+        Ok(json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default())
+    }
+
+    pub fn set_todos(&self, id: i64, items: &[TodoItem]) -> Result<()> {
+        let json = serde_json::to_string(items).expect("todos serialize");
+        self.db.execute("UPDATE conversations SET todos = ?2 WHERE id = ?1", params![id, json]).map(drop)
+    }
+
+    /// Best matches first.
+    pub fn search_messages(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let q = fts_query(query);
+        if q.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut stmt = self.db.prepare(
+            "SELECT m.conversation_id, c.title, m.id, snippet(messages_fts, 0, '[', ']', '…', 12), m.created_at
+             FROM messages_fts
+             JOIN messages m ON m.id = messages_fts.rowid
+             JOIN conversations c ON c.id = m.conversation_id
+             WHERE messages_fts MATCH ?1
+             ORDER BY rank LIMIT ?2",
+        )?;
+        stmt.query_map(params![q, limit as i64], |r| {
+            Ok(SearchHit {
+                conversation_id: r.get(0)?,
+                conversation_title: r.get(1)?,
+                message_id: r.get(2)?,
+                snippet: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        })?
+        .collect()
+    }
+
+    pub fn add_decision(&self, conversation_id: Option<i64>, tool: &str, subject: &str, decision: &str) -> Result<()> {
+        self.db
+            .execute(
+                "INSERT INTO decisions (conversation_id, tool, subject, decision, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![conversation_id, tool, subject, decision, now()],
+            )
+            .map(drop)
+    }
+
+    /// Newest first.
+    pub fn decisions(&self, limit: usize) -> Result<Vec<Decision>> {
+        let mut q = self.db.prepare(
+            "SELECT d.conversation_id, c.title, d.created_at, d.tool, d.subject, d.decision
+             FROM decisions d LEFT JOIN conversations c ON c.id = d.conversation_id
+             ORDER BY d.id DESC LIMIT ?1",
+        )?;
+        q.query_map([limit as i64], |r| {
+            Ok(Decision {
+                conversation_id: r.get(0)?,
+                conversation_title: r.get(1)?,
+                created_at: r.get(2)?,
+                tool: r.get(3)?,
+                subject: r.get(4)?,
+                decision: r.get(5)?,
+            })
+        })?
+        .collect()
     }
 
     pub fn delete_conversation(&self, id: i64) -> Result<()> {
@@ -389,6 +520,48 @@ mod tests {
         let summary: Vec<(&str, Option<&str>)> = j.iter().map(|e| (e.call.function.name.as_str(), e.result.as_deref())).collect();
         assert_eq!(summary, [("read_file", Some("second")), ("web_fetch", None), ("read_file", Some("file text"))]);
         assert_eq!(j[0].conversation_title, "hi");
+    }
+
+    #[test]
+    fn full_text_search_backfills_and_tracks_messages() {
+        let path = std::env::temp_dir().join(format!("archer-fts-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            // A v3 database with history, as before this feature.
+            let db = Connection::open(&path).unwrap();
+            for m in &MIGRATIONS[..3] {
+                db.execute_batch(m).unwrap();
+            }
+            db.execute_batch(
+                "PRAGMA user_version = 3;
+                 INSERT INTO conversations VALUES (1, 'Trip', 1, 1);
+                 INSERT INTO messages (conversation_id, role, content, created_at) VALUES (1, 'user', 'Book trains to Kyoto', 1);
+                 INSERT INTO messages (conversation_id, role, content, created_at) VALUES (1, 'tool', 'kyoto timetable', 1);",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let hits = s.search_messages("kyoto", 10).unwrap();
+        assert_eq!(hits.len(), 1, "backfilled, tool output not indexed");
+        assert_eq!((hits[0].conversation_title.as_str(), hits[0].snippet.as_str()), ("Trip", "Book trains to [Kyoto]"));
+
+        let c = s.create_conversation("rust").unwrap();
+        s.add_message(c.id, &Message::user("Explain borrowing\n\n<attachment ref=\"a.rs\">\nkyoto\n</attachment>"), "").unwrap();
+        s.add_message(c.id, &Message::assistant("Borrowing lends a reference."), "").unwrap();
+        assert_eq!(s.search_messages("borrow", 10).unwrap().len(), 2, "porter stemming and prefix");
+        assert_eq!(s.search_messages("kyoto", 10).unwrap().len(), 1, "attachments not indexed");
+        assert!(s.search_messages("\"unbalanced AND (", 10).is_ok(), "query syntax can't break it");
+        s.delete_conversation(c.id).unwrap();
+        assert!(s.search_messages("borrow", 10).unwrap().is_empty(), "cascade delete clears the index");
+
+        s.set_todos(1, &[TodoItem { text: "a".into(), status: crate::tools::session::TodoStatus::Done }]).unwrap();
+        assert_eq!(s.todos(1).unwrap().len(), 1);
+        s.add_decision(Some(1), "terminal", "ls", "approved once").unwrap();
+        assert_eq!(s.decisions(5).unwrap()[0].conversation_title.as_deref(), Some("Trip"));
+        drop(s);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
     }
 
     #[test]

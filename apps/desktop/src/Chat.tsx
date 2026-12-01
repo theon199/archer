@@ -1,10 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react'
 import * as api from './api.ts'
 import Markdown from './Markdown.tsx'
 
 type Props = {
   /** Conversation to open; null starts a new one. */
   initialId: number | null
+  initialFolder: string | null
+  /** Approved and writable folders, the choices for a working folder. */
+  folders: string[]
   model: string
   onCreated: (c: api.Conversation) => void
   onActivity: () => void
@@ -38,10 +41,25 @@ function applyEvent(msgs: api.StoredMessage[], e: api.AgentEvent, nextId: () => 
       return withLast((m) => ({ ...m, tool_calls: [...m.tool_calls, e.call] }))
     case 'tool_result':
       return [...msgs, { ...blank(), role: 'tool', content: e.output, tool_call_id: e.id }]
+    default:
+      return msgs // prompts and todos live outside the message list
   }
 }
 
-export default function Chat({ initialId, model, onCreated, onActivity }: Props) {
+type Prompt =
+  | { id: string; type: 'approval'; request: api.ApprovalRequest }
+  | { id: string; type: 'question'; question: api.Question }
+
+/** Removes every `@ref` word for `ref` (see `api.parseRefs`) from the draft. */
+function removeRef(draft: string, ref: string) {
+  return draft
+    .split(/(\s+)/)
+    .filter((w) => !(w.startsWith('@') && w.slice(1).replace(/[.,;:!?)]+$/, '') === ref))
+    .join('')
+    .replace(/[ \t]{2,}/g, ' ')
+}
+
+export default function Chat({ initialId, initialFolder, folders, model, onCreated, onActivity }: Props) {
   const [conversationId, setConversationId] = useState(initialId)
   const [messages, setMessages] = useState<api.StoredMessage[]>([])
   const [requestId, setRequestId] = useState<string | null>(null)
@@ -51,11 +69,37 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
   const stickToBottom = useRef(true)
   const input = useRef<HTMLTextAreaElement>(null)
   const pendingIds = useRef(0)
+  const [folder, setFolder] = useState(initialFolder)
+  const [contextFiles, setContextFiles] = useState<string[]>([])
+  const [todos, setTodos] = useState<api.TodoItem[]>([])
+  const [prompts, setPrompts] = useState<Prompt[]>([])
 
   useEffect(() => {
     if (initialId === null) return
     api.getMessages(initialId).then(setMessages, (e) => setError(String(e)))
+    api.getTodos(initialId).then(setTodos, () => {})
   }, [initialId])
+
+  useEffect(() => {
+    if (!folder) return setContextFiles([])
+    api.contextFiles(folder).then(setContextFiles, () => setContextFiles([]))
+  }, [folder])
+
+  async function changeFolder(f: string | null) {
+    setFolder(f)
+    if (conversationId === null) return
+    try {
+      await api.setWorkingFolder(conversationId, f)
+      onActivity()
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
+  function answer(id: string, value: unknown) {
+    setPrompts((p) => p.filter((x) => x.id !== id))
+    api.respond(id, value).catch((e) => setError(String(e)))
+  }
 
   useLayoutEffect(() => {
     const el = scroller.current
@@ -103,6 +147,9 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
 
     try {
       const result = await api.generate(rid, id, regenerate, (e) => {
+        if (e.type === 'approval') return setPrompts((p) => [...p, { id: e.id, type: 'approval', request: e.request }])
+        if (e.type === 'question') return setPrompts((p) => [...p, { id: e.id, type: 'question', question: e.question }])
+        if (e.type === 'todo') return setTodos(e.items)
         queue.push(e)
         frame ||= requestAnimationFrame(flush)
       })
@@ -116,6 +163,7 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
       setError(String(e))
     } finally {
       setRequestId(null)
+      setPrompts([])
       onActivity()
     }
   }
@@ -125,7 +173,7 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
     if (!text || requestId) return
     setError(null)
     try {
-      const sent = await api.sendMessage(conversationId, text)
+      const sent = await api.sendMessage(conversationId, text, folder)
       setDraft('')
       setMessages((m) => [...m, sent.message])
       if (conversationId === null) {
@@ -148,7 +196,10 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
     void runTurn(conversationId, true)
   }
 
+  const complete = useCompletion(draft, input, folder)
+
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (complete.onKeyDown(e, setDraft)) return
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault()
       void send()
@@ -159,9 +210,38 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
   const last = messages.at(-1)
   const streamingText = last && isPending(last) && last.role === 'assistant' && (last.content || last.reasoning)
   const canRegenerate = !busy && conversationId !== null && last !== undefined
+  const refs = api.parseRefs(draft)
+  const folderChoices = folder && !folders.includes(folder) ? [folder, ...folders] : folders
 
   return (
     <section className="chat">
+      <header className="chat-head">
+        <select
+          className="folder-select"
+          value={folder ?? ''}
+          onChange={(e) => void changeFolder(e.target.value || null)}
+          disabled={busy}
+          aria-label="Working folder"
+          title={folder ?? 'No working folder'}
+        >
+          <option value="">No working folder</option>
+          {folderChoices.map((f) => (
+            <option key={f} value={f}>
+              {f}
+            </option>
+          ))}
+        </select>
+        {contextFiles.length > 0 && (
+          <span className="context-files">
+            Context:
+            {contextFiles.map((p) => (
+              <span key={p} className="chip" title={p}>
+                {p.split(/[\\/]/).pop()}
+              </span>
+            ))}
+          </span>
+        )}
+      </header>
       <div
         className="messages"
         ref={scroller}
@@ -182,7 +262,14 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
               <MessageView key={m.id} message={m} results={results} live={busy && isPending(m) && m === last} busy={busy} />
             ),
           )}
-          {busy && !streamingText && <span className="typing" aria-label="Working" />}
+          {prompts.map((p) =>
+            p.type === 'approval' ? (
+              <ApprovalCard key={p.id} request={p.request} onAnswer={(v) => answer(p.id, v)} />
+            ) : (
+              <QuestionCard key={p.id} question={p.question} onAnswer={(v) => answer(p.id, v)} />
+            ),
+          )}
+          {busy && !streamingText && prompts.length === 0 && <span className="typing" aria-label="Working" />}
           {error && (
             <div className="turn-error" role="alert">
               <span>{error}</span>
@@ -198,6 +285,7 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
         </div>
       </div>
 
+      {todos.length > 0 && <TodoList items={todos} />}
       <form
         className="composer"
         onSubmit={(e) => {
@@ -205,16 +293,53 @@ export default function Chat({ initialId, model, onCreated, onActivity }: Props)
           void send()
         }}
       >
-        <textarea
-          ref={input}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder={model ? 'Message Archer…' : 'Set a model in Settings first'}
-          rows={1}
-          autoFocus
-          aria-label="Message"
-        />
+        <div className="composer-input">
+          {complete.items.length > 0 && (
+            <ul className="completions" role="listbox" aria-label="Path suggestions">
+              {complete.items.map((s, i) => (
+                <li key={s} role="option" aria-selected={i === complete.index}>
+                  <button
+                    type="button"
+                    className={i === complete.index ? 'active' : ''}
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      complete.accept(s, setDraft)
+                    }}
+                  >
+                    @{s}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {refs.length > 0 && (
+            <div className="chips">
+              {refs.map((r) => (
+                <span key={r} className="chip ref">
+                  @{r}
+                  <button type="button" aria-label={`Remove @${r}`} onClick={() => setDraft((d) => removeRef(d, r))}>
+                    ✕
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <textarea
+            ref={input}
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value)
+              complete.onCaret(e.target)
+            }}
+            onSelect={(e) => complete.onCaret(e.currentTarget)}
+            onBlur={complete.close}
+            onKeyDown={onKeyDown}
+            placeholder={model ? 'Message Archer… (@ to attach a file, folder, @diff or a URL)' : 'Set a model in Settings first'}
+            rows={1}
+            autoFocus
+            aria-label="Message"
+          />
+        </div>
         {busy ? (
           <button type="button" className="btn" onClick={() => api.stopGeneration(requestId)}>
             Stop
@@ -238,9 +363,21 @@ function MessageView(props: {
 }) {
   const { message: m, results, live, busy } = props
   if (m.role === 'user') {
+    const { text, refs } = api.splitAttachments(m.content)
     return (
       <div className="msg user">
-        <div className="bubble">{m.content}</div>
+        <div className="bubble">
+          {text}
+          {refs.length > 0 && (
+            <div className="chips">
+              {refs.map((r) => (
+                <span key={r} className="chip ref">
+                  @{r}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     )
   }
@@ -300,4 +437,164 @@ function prettyJson(text: string) {
   } catch {
     return text
   }
+}
+
+/** `@` path autocomplete for the composer. */
+function useCompletion(draft: string, input: RefObject<HTMLTextAreaElement | null>, folder: string | null) {
+  const [token, setToken] = useState<{ start: number; end: number; typed: string } | null>(null)
+  const [items, setItems] = useState<string[]>([])
+  const [index, setIndex] = useState(0)
+
+  useEffect(() => {
+    if (!token) return setItems([])
+    const t = setTimeout(() => {
+      api.completePath(folder, token.typed).then(
+        (paths) => {
+          setItems([...('diff'.startsWith(token.typed) ? ['diff'] : []), ...paths])
+          setIndex(0)
+        },
+        () => setItems([]),
+      )
+    }, 120)
+    return () => clearTimeout(t)
+  }, [token, folder])
+
+  function onCaret(el: HTMLTextAreaElement) {
+    const caret = el.selectionStart
+    const start = el.value.slice(0, caret).search(/\S*$/)
+    const word = el.value.slice(start, caret)
+    const live = el.selectionEnd === caret && word.startsWith('@') && !/^@https?:/.test(word)
+    setToken((t) => (live ? (t?.start === start && t.typed === word.slice(1) ? t : { start, end: caret, typed: word.slice(1) }) : null))
+  }
+
+  function accept(s: string, setDraft: (d: string) => void) {
+    if (!token) return
+    const insert = `@${s}${s.endsWith('/') ? '' : ' '}`
+    const next = draft.slice(0, token.start) + insert + draft.slice(token.end)
+    setDraft(next)
+    const caret = token.start + insert.length
+    setItems([])
+    requestAnimationFrame(() => {
+      const el = input.current
+      if (!el) return
+      el.focus()
+      el.setSelectionRange(caret, caret)
+      onCaret(el) // keeps suggesting inside a folder
+    })
+  }
+
+  /** Handles the key if the popup is open; returns true when it did. */
+  function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>, setDraft: (d: string) => void) {
+    if (items.length === 0) return false
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const step = e.key === 'ArrowDown' ? 1 : -1
+      setIndex((i) => (i + step + items.length) % items.length)
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      accept(items[index], setDraft)
+    } else if (e.key === 'Escape') {
+      setToken(null)
+    } else {
+      return false
+    }
+    e.preventDefault()
+    return true
+  }
+
+  const close = () => setToken(null)
+  return { items, index, onCaret, accept, onKeyDown, close }
+}
+
+function TodoList({ items }: { items: api.TodoItem[] }) {
+  const glyph = { pending: '○', in_progress: '◐', done: '✓' }
+  return (
+    <ul className="todos" aria-label="Task list">
+      {items.map((t, i) => (
+        <li key={i} className={t.status}>
+          <span className="todo-glyph" aria-label={t.status.replace('_', ' ')}>
+            {glyph[t.status]}
+          </span>
+          {t.text}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+const APPROVAL_TITLES = { command: 'Run command?', write: 'Write file?', patch: 'Edit file?' }
+
+function ApprovalCard({ request, onAnswer }: { request: api.ApprovalRequest; onAnswer: (v: string) => void }) {
+  return (
+    <div className="prompt-card" role="group" aria-label={APPROVAL_TITLES[request.kind]}>
+      <div className="prompt-title">{APPROVAL_TITLES[request.kind]}</div>
+      <pre className="prompt-subject">{request.subject}</pre>
+      {request.kind === 'command' && <div className="muted small-text">in {request.folder}</div>}
+      {request.detail && (
+        <details className="prompt-detail">
+          <summary>{request.kind === 'patch' ? 'Show change' : 'Show content'}</summary>
+          <pre>{request.detail}</pre>
+        </details>
+      )}
+      <div className="prompt-actions">
+        <button className="btn primary small-btn" onClick={() => onAnswer('once')} autoFocus>
+          Approve once
+        </button>
+        {request.prefix && (
+          <button className="btn small-btn" onClick={() => onAnswer('always')}>
+            Always allow <code>{request.prefix}</code> in this folder
+          </button>
+        )}
+        <button className="btn ghost small-btn" onClick={() => onAnswer('deny')}>
+          Deny
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function QuestionCard({ question, onAnswer }: { question: api.Question; onAnswer: (v: string | string[]) => void }) {
+  const [picked, setPicked] = useState<string[]>([])
+  const [text, setText] = useState('')
+  return (
+    <div className="prompt-card" role="group" aria-label="Question">
+      <div className="prompt-title">{question.question}</div>
+      {question.kind === 'single' && (
+        <div className="prompt-actions">
+          {question.options.map((o) => (
+            <button key={o} className="btn small-btn" onClick={() => onAnswer(o)}>
+              {o}
+            </button>
+          ))}
+        </div>
+      )}
+      {question.kind === 'multi' && (
+        <>
+          {question.options.map((o) => (
+            <label key={o} className="toggle">
+              <input
+                type="checkbox"
+                checked={picked.includes(o)}
+                onChange={(e) => setPicked(e.target.checked ? [...picked, o] : picked.filter((x) => x !== o))}
+              />
+              {o}
+            </label>
+          ))}
+          <div className="prompt-actions">
+            <button className="btn primary small-btn" onClick={() => onAnswer(picked)}>
+              Submit
+            </button>
+          </div>
+        </>
+      )}
+      {question.kind === 'text' && (
+        <>
+          <textarea className="code-input prose-input" value={text} onChange={(e) => setText(e.target.value)} rows={3} autoFocus />
+          <div className="prompt-actions">
+            <button className="btn primary small-btn" onClick={() => onAnswer(text)} disabled={!text.trim()}>
+              Submit
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  )
 }

@@ -18,6 +18,15 @@ export default function App() {
   const [panel, setPanel] = useState<PanelName | null>(null)
   const [pendingMemories, setPendingMemories] = useState(0)
   const [error, setError] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const [hits, setHits] = useState<api.SearchHit[] | null>(null)
+
+  useEffect(() => {
+    const q = query.trim()
+    if (!q) return setHits(null)
+    const t = setTimeout(() => api.searchMessages(q).then(setHits, (e) => setError(String(e))), 200)
+    return () => clearTimeout(t)
+  }, [query])
 
   const refresh = useCallback(() => {
     api.listConversations().then(setConversations, (e) => setError(String(e)))
@@ -76,8 +85,28 @@ export default function App() {
         <button className="btn new-chat" onClick={() => open(null)}>
           New chat
         </button>
+        <div className="search">
+          <input
+            className="text-input"
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
+            placeholder="Search chats"
+            aria-label="Search chats"
+          />
+        </div>
         <nav className="conversations" aria-label="Conversations">
-          {conversations.map((c) => (
+          {hits?.length === 0 && <p className="muted small-text search-empty">No matches.</p>}
+          {hits?.map((h) => (
+            <button key={h.message_id} className="hit" onClick={() => open(h.conversation_id)}>
+              <span className="hit-title">{h.conversation_title}</span>
+              <span className="hit-snippet">
+                <Snippet text={h.snippet} />
+              </span>
+            </button>
+          ))}
+          {!hits && conversations.map((c) => (
             <ConversationItem
               key={c.id}
               conversation={c}
@@ -111,6 +140,8 @@ export default function App() {
           <Chat
             key={view.key}
             initialId={view.id}
+            initialFolder={conversations.find((c) => c.id === view.id)?.working_folder ?? null}
+            folders={[...new Set([...settings.approved_folders, ...settings.writable_folders])]}
             model={settings.model}
             onCreated={(c) => {
               setActiveId(c.id)
@@ -172,6 +203,13 @@ function ConversationItem(props: {
         {confirming ? 'Delete' : '✕'}
       </button>
     </div>
+  )
+}
+
+/** Renders FTS snippets, where matches are wrapped in [ and ]. */
+function Snippet({ text }: { text: string }) {
+  return text.split(/(\[[^\]]*\])/).map((part, i) =>
+    part.startsWith('[') && part.endsWith(']') ? <mark key={i}>{part.slice(1, -1)}</mark> : part,
   )
 }
 

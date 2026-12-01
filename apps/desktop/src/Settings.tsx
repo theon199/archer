@@ -11,12 +11,17 @@ export type SettingsView = {
   model: string
   enabled_tools: string[]
   approved_folders: string[]
+  writable_folders: string[]
+  allowed_commands: AllowRule[]
+  denied_patterns: string[]
+  about_me: string
   mcp_servers: McpServers
   has_api_key: boolean
   has_tavily_key: boolean
   tool_groups: [string, string][]
   notes_dir: string
 }
+export type AllowRule = { prefix: string; folder: string | null }
 type ConnectionReport = { models: string[]; model_found: boolean | null }
 type TestState =
   | { kind: 'idle' }
@@ -38,6 +43,11 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
   const [tavilyKey, setTavilyKey] = useState<string | null>(null)
   const [enabledTools, setEnabledTools] = useState(initial.enabled_tools)
   const [folders, setFolders] = useState(initial.approved_folders)
+  const [writable, setWritable] = useState(initial.writable_folders)
+  const [allowed, setAllowed] = useState(initial.allowed_commands)
+  const [newPrefix, setNewPrefix] = useState('')
+  const [deniedText, setDeniedText] = useState(initial.denied_patterns.join('\n'))
+  const [aboutMe, setAboutMe] = useState(initial.about_me)
   const [mcpText, setMcpText] = useState(
     Object.keys(initial.mcp_servers).length ? JSON.stringify(initial.mcp_servers, null, 2) : '',
   )
@@ -73,12 +83,22 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
     tavily_key: tavilyKey,
     enabled_tools: enabledTools,
     approved_folders: folders,
+    writable_folders: writable,
+    allowed_commands: allowed,
+    denied_patterns: deniedText.split('\n').map((l) => l.trim()).filter(Boolean),
+    about_me: aboutMe,
     mcp_servers: parseMcp(),
   })
 
-  async function addFolder() {
-    const picked = await pickFolder({ directory: true, multiple: false, title: 'Approve a folder for Archer to read' })
-    if (typeof picked === 'string' && !folders.includes(picked)) setFolders([...folders, picked])
+  async function pick(list: string[], set: (l: string[]) => void, title: string) {
+    const picked = await pickFolder({ directory: true, multiple: false, title })
+    if (typeof picked === 'string' && !list.includes(picked)) set([...list, picked])
+  }
+
+  function addPrefix() {
+    const prefix = newPrefix.trim().split(/\s+/).join(' ')
+    if (prefix && !allowed.some((r) => r.prefix === prefix && r.folder === null)) setAllowed([...allowed, { prefix, folder: null }])
+    setNewPrefix('')
   }
 
   const toggleTool = (id: string, on: boolean) =>
@@ -155,6 +175,18 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
             </datalist>
             <small>Run Test Connection to load the server's models.</small>
           </label>
+
+          <label className="field">
+            <span>About me</span>
+            <textarea
+              className="code-input prose-input"
+              value={aboutMe}
+              onChange={(e) => setAboutMe(e.target.value)}
+              placeholder="Your name, what you work on, how you like answers."
+              rows={3}
+            />
+            <small>Always included in the system prompt.</small>
+          </label>
         </section>
 
         <section className="fields tools-section">
@@ -168,29 +200,77 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
             ))}
           </div>
 
+          <FolderList
+            label="Approved folders"
+            empty="None yet. The model can only read files inside folders you add here."
+            folders={folders}
+            onChange={setFolders}
+            onAdd={() => pick(folders, setFolders, 'Approve a folder for Archer to read')}
+            hint={`Notes are saved as Markdown in ${initial.notes_dir}`}
+          />
+
+          <FolderList
+            label="Writable folders"
+            empty="None yet. The model can't change any files."
+            folders={writable}
+            onChange={setWritable}
+            onAdd={() => pick(writable, setWritable, 'Let Archer edit files in a folder')}
+            hint="The model can create and edit files only here, and asks you before each write. Writable folders are also readable."
+          />
+
           <div className="field">
-            <span>Approved folders</span>
-            {folders.length === 0 ? (
-              <small>None yet. The model can only read files inside folders you add here.</small>
-            ) : (
+            <span>Allowed commands</span>
+            {allowed.length > 0 && (
               <ul className="folder-list">
-                {folders.map((f) => (
-                  <li key={f}>
-                    <span title={f}>{f}</span>
-                    <button type="button" className="btn ghost small-btn" onClick={() => setFolders(folders.filter((x) => x !== f))}>
+                {allowed.map((r, i) => (
+                  <li key={`${r.prefix}-${r.folder}-${i}`}>
+                    <span title={r.folder ?? 'any folder'}>
+                      <code>{r.prefix}</code> <span className="muted">in {r.folder ?? 'any folder'}</span>
+                    </span>
+                    <button type="button" className="btn ghost small-btn" onClick={() => setAllowed(allowed.filter((_, j) => j !== i))}>
                       Remove
                     </button>
                   </li>
                 ))}
               </ul>
             )}
-            <div>
-              <button type="button" className="btn small-btn" onClick={addFolder}>
-                Add folder…
+            <div className="row">
+              <input
+                value={newPrefix}
+                onChange={(e) => setNewPrefix(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addPrefix()
+                  }
+                }}
+                placeholder="e.g. cargo test"
+                spellCheck={false}
+              />
+              <button type="button" className="btn" onClick={addPrefix} disabled={!newPrefix.trim()}>
+                Add
               </button>
             </div>
-            <small>Notes are saved as Markdown in {initial.notes_dir}</small>
+            <small>
+              Commands starting with one of these run without asking. Commands that chain or redirect (<code>;</code>{' '}
+              <code>|</code> <code>&amp;</code> <code>&gt;</code> <code>$</code>) always ask.
+            </small>
           </div>
+
+          <label className="field">
+            <span>Blocked commands</span>
+            <textarea
+              className="code-input"
+              value={deniedText}
+              onChange={(e) => setDeniedText(e.target.value)}
+              spellCheck={false}
+              rows={Math.min(10, Math.max(3, deniedText.split('\n').length + 1))}
+            />
+            <small>
+              One pattern per line, always refused. Matched on whole words anywhere in the command; <code>*</code> matches
+              anything.
+            </small>
+          </label>
 
           <SecretField
             label="Tavily API key"
@@ -231,6 +311,42 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
         </footer>
       </form>
     </Panel>
+  )
+}
+
+function FolderList(props: {
+  label: string
+  empty: string
+  folders: string[]
+  onChange: (f: string[]) => void
+  onAdd: () => void
+  hint: string
+}) {
+  const { folders, onChange } = props
+  return (
+    <div className="field">
+      <span>{props.label}</span>
+      {folders.length === 0 ? (
+        <small>{props.empty}</small>
+      ) : (
+        <ul className="folder-list">
+          {folders.map((f) => (
+            <li key={f}>
+              <span title={f}>{f}</span>
+              <button type="button" className="btn ghost small-btn" onClick={() => onChange(folders.filter((x) => x !== f))}>
+                Remove
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div>
+        <button type="button" className="btn small-btn" onClick={props.onAdd}>
+          Add folder…
+        </button>
+      </div>
+      <small>{props.hint}</small>
+    </div>
   )
 }
 

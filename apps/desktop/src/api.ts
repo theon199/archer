@@ -2,7 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 
 export type Role = 'system' | 'user' | 'assistant' | 'tool'
 export type ToolCall = { id: string; type: string; function: { name: string; arguments: string } }
-export type Conversation = { id: number; title: string; updated_at: number }
+export type Conversation = { id: number; title: string; updated_at: number; working_folder: string | null }
 export type StoredMessage = {
   id: number
   role: Role
@@ -17,6 +17,43 @@ export type AgentEvent =
   | { type: 'reasoning'; text: string }
   | { type: 'tool_call'; call: ToolCall }
   | { type: 'tool_result'; id: string; output: string; is_error: boolean }
+  /** Waits for `respond(id, 'once' | 'always' | 'deny')`. */
+  | { type: 'approval'; id: string; request: ApprovalRequest }
+  /** Waits for `respond(id, answer)`: a string for single/text, a string array for multi. */
+  | { type: 'question'; id: string; question: Question }
+  | { type: 'todo'; items: TodoItem[] }
+
+export type ApprovalRequest = {
+  kind: 'command' | 'write' | 'patch'
+  /** Folder the command runs in, or the file's folder. */
+  folder: string
+  /** The command line, or the file path. */
+  subject: string
+  /** Preview: new file content (head) or a before/after of the patch. Empty for commands. */
+  detail: string
+  /** Commands only: what "Always allow" would allow, e.g. `cargo test`. */
+  prefix: string | null
+}
+export type Question = { question: string; kind: 'single' | 'multi' | 'text'; options: string[] }
+export type TodoStatus = 'pending' | 'in_progress' | 'done'
+export type TodoItem = { text: string; status: TodoStatus }
+export type SearchHit = {
+  conversation_id: number
+  conversation_title: string
+  message_id: number
+  /** Matched words are wrapped in [ and ]. */
+  snippet: string
+  created_at: number
+}
+export type Decision = {
+  conversation_id: number | null
+  conversation_title: string | null
+  created_at: number
+  tool: string
+  subject: string
+  /** e.g. "approved once", "denied", "always allowed: cargo test", "refused by deny list: rm -rf /" */
+  decision: string
+}
 export type TurnResult = { messages: StoredMessage[]; error: string | null; stopped: boolean }
 
 /** Failed tool results are saved with this prefix (see archer-core agent.rs). */
@@ -25,8 +62,22 @@ export const isToolError = (m: StoredMessage) => m.content.startsWith('Error: ')
 export const listConversations = () => invoke<Conversation[]>('list_conversations')
 export const getMessages = (conversationId: number) => invoke<StoredMessage[]>('get_messages', { conversationId })
 export const deleteConversation = (conversationId: number) => invoke<void>('delete_conversation', { conversationId })
-export const sendMessage = (conversationId: number | null, content: string) =>
-  invoke<{ conversation: Conversation; message: StoredMessage }>('send_message', { conversationId, content })
+/** `@` references in `content` are expanded and attached by the backend; it rejects the send if one can't be read.
+ * `workingFolder` is only used when this starts a new conversation. */
+export const sendMessage = (conversationId: number | null, content: string, workingFolder: string | null) =>
+  invoke<{ conversation: Conversation; message: StoredMessage }>('send_message', { conversationId, content, workingFolder })
+export const setWorkingFolder = (conversationId: number, folder: string | null) =>
+  invoke<Conversation>('set_working_folder', { conversationId, folder })
+/** Paths of the project context files (ARCHER.md, AGENTS.md, ...) that would be loaded for this folder. */
+export const contextFiles = (folder: string) => invoke<string[]>('context_files', { folder })
+export const getTodos = (conversationId: number) => invoke<TodoItem[]>('get_todos', { conversationId })
+/** Answers an `approval` or `question` event. */
+export const respond = (id: string, value: unknown) => invoke<void>('respond', { id, value })
+/** Up to 20 completions for an `@` path (without the `@`). Folders end with `/`. */
+export const completePath = (workingFolder: string | null, prefix: string) =>
+  invoke<string[]>('complete_path', { workingFolder, prefix })
+export const searchMessages = (query: string) => invoke<SearchHit[]>('search_messages', { query })
+export const decisions = (limit?: number) => invoke<Decision[]>('decisions', { limit })
 export const stopGeneration = (requestId: string) => invoke<void>('stop_generation', { requestId })
 
 export function generate(
@@ -68,6 +119,35 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   web_fetch: ['Fetched', 'url'],
   web_search: ['Searched web', 'query'],
   remember: ['Suggested memory', 'fact'],
+  write_file: ['Wrote', 'path'],
+  patch: ['Edited', 'path'],
+  search_files: ['Searched files', 'query'],
+  terminal: ['Ran', 'command'],
+  process: ['Process', 'action'],
+  todo: ['Updated todos', 'action'],
+  clarify: ['Asked', 'question'],
+  session_search: ['Searched past chats', 'query'],
+}
+
+/** Must match `parse_refs` in archer-core context.rs: whitespace-separated tokens starting with `@`, trailing
+ * punctuation trimmed, that are `diff`, an http(s) URL, or contain `/` or `.`. */
+export function parseRefs(text: string): string[] {
+  const out: string[] = []
+  for (const token of text.split(/\s+/)) {
+    if (!token.startsWith('@')) continue
+    const ref = token.slice(1).replace(/[.,;:!?)]+$/, '')
+    const ok = ref === 'diff' || /^https?:\/\//.test(ref) || /[/.]/.test(ref)
+    if (ok && !out.includes(ref)) out.push(ref)
+  }
+  return out
+}
+
+/** Saved user messages carry attachments after the text as `<attachment ref="...">` blocks. */
+export function splitAttachments(content: string): { text: string; refs: string[] } {
+  const at = content.indexOf('\n\n<attachment ref="')
+  if (at < 0) return { text: content, refs: [] }
+  const refs = [...content.slice(at).matchAll(/^<attachment ref="([^"]*)">$/gm)].map((m) => m[1])
+  return { text: content.slice(0, at), refs }
 }
 
 export function describeCall(call: ToolCall): { label: string; subject: string } {

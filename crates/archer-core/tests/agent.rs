@@ -62,8 +62,7 @@ async fn fixture(name: &str) -> Fixture {
         enabled: vec!["files".into(), "notes".into()],
         approved_folders: vec![dir.join("docs")],
         notes_dir: dir.join("notes"),
-        tavily_key: None,
-        memory_store: None,
+        ..Default::default()
     }, vec![]);
     Fixture { _server: server, client, registry, dir }
 }
@@ -92,7 +91,7 @@ async fn reads_file_saves_note_and_answers() {
 async fn disabled_tool_is_reported_to_the_model_not_run() {
     let mut f = fixture("disabled").await;
     f.registry = Registry::new(
-        &ToolConfig { enabled: vec![], approved_folders: vec![], notes_dir: f.dir.join("notes"), tavily_key: None, memory_store: None },
+        &ToolConfig { enabled: vec![], approved_folders: vec![], notes_dir: f.dir.join("notes"), ..Default::default() },
         vec![],
     );
     let mut results = vec![];
@@ -112,4 +111,71 @@ async fn cancel_before_reply_saves_nothing() {
     let out = run_agent(&f.client, &f.registry, vec![Message::user("hi")], ready(()), |_| {}).await;
     assert!(out.stopped && out.messages.is_empty());
     std::fs::remove_dir_all(&f.dir).unwrap();
+}
+
+/// Answers every approval with a fixed reply and records what it was shown.
+struct FakeHost {
+    reply: &'static str,
+    seen: std::sync::Mutex<Vec<AgentEvent>>,
+}
+
+impl archer_core::tools::safety::Host for FakeHost {
+    fn ask(&self, _id: &str, event: AgentEvent) -> futures_util::future::BoxFuture<'static, Option<serde_json::Value>> {
+        self.seen.lock().unwrap().push(event);
+        let reply = self.reply;
+        Box::pin(async move { Some(json!(reply)) })
+    }
+    fn notify(&self, event: AgentEvent) {
+        self.seen.lock().unwrap().push(event);
+    }
+}
+
+#[tokio::test]
+async fn writes_and_commands_need_approval_and_are_journaled() {
+    use archer_core::store::Store;
+    use std::sync::{Arc, Mutex};
+    let dir = std::env::temp_dir().join(format!("archer-approve-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let store = Arc::new(Mutex::new(Store::open_in_memory().unwrap()));
+    let conv = store.lock().unwrap().create_conversation("x").unwrap().id;
+    let registry = |reply: &'static str| {
+        let host = Arc::new(FakeHost { reply, seen: Default::default() });
+        let r = Registry::new(
+            &ToolConfig {
+                enabled: vec!["files".into(), "terminal".into()],
+                writable_folders: vec![dir.clone()],
+                denied_patterns: vec!["rm -rf /".into()],
+                store: Some(store.clone()),
+                host: Some(host.clone()),
+                conversation_id: Some(conv),
+                ..Default::default()
+            },
+            vec![],
+        );
+        (r, host)
+    };
+    let file = dir.join("a.txt");
+    let args = json!({"path": file, "content": "hello"}).to_string();
+
+    let (r, host) = registry("deny");
+    assert!(r.call("write_file", &args).await.is_error);
+    assert!(!file.exists());
+    assert!(matches!(&host.seen.lock().unwrap()[0], AgentEvent::Approval { request, .. } if request.kind == "write"));
+
+    let (r, _) = registry("once");
+    assert!(!r.call("write_file", &args).await.is_error);
+    let patch = json!({"path": file, "old_string": "hello", "new_string": "bye"}).to_string();
+    assert!(!r.call("patch", &patch).await.is_error);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "bye");
+    let out = r.call("terminal", &json!({"command": "cat a.txt", "cwd": dir}).to_string()).await;
+    assert!(out.text.contains("exit code: 0") && out.text.contains("bye"), "{}", out.text);
+    assert!(r.call("terminal", &json!({"command": "sudo rm -rf /", "cwd": dir}).to_string()).await.is_error);
+    let escape = json!({"path": dir.join("../escape.txt"), "content": "x"}).to_string();
+    assert!(r.call("write_file", &escape).await.is_error);
+
+    let decisions: Vec<String> = store.lock().unwrap().decisions(10).unwrap().into_iter().map(|d| d.decision).collect();
+    assert_eq!(decisions, ["refused by deny list: rm -rf /", "approved once", "approved once", "approved once", "denied"]);
+    std::fs::remove_dir_all(&dir).unwrap();
 }

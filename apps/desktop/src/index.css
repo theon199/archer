@@ -282,3 +282,78 @@ button, input, textarea { font: inherit; color: inherit; }
   .app { grid-template-columns: 1fr; }
   .sidebar { display: none; }
 }
+
+/* ---------- chat header, prompts, todos, references ---------- */
+.chat-head {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 44px; padding: 6px 16px;
+  border-bottom: 1px solid var(--border); font-size: 12px;
+}
+.folder-select {
+  max-width: 320px; height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--surface); color: var(--fg); font: inherit; font-family: var(--mono); font-size: 12px;
+}
+.context-files { display: flex; align-items: center; gap: 4px; color: var(--muted); }
+.chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 7px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--surface); font-family: var(--mono); font-size: 11px; color: var(--muted);
+}
+.chip button { border: 0; background: none; padding: 0; cursor: pointer; color: var(--muted); font-size: 10px; }
+.chip button:hover { color: var(--fg); }
+.bubble .chips { margin-top: 6px; }
+
+.composer-input { flex: 1; min-width: 0; position: relative; display: grid; gap: 6px; }
+.composer-input textarea { width: 100%; }
+.completions {
+  position: absolute; bottom: calc(100% + 6px); left: 0; z-index: 5; width: min(420px, 100%);
+  list-style: none; margin: 0; padding: 4px; max-height: 240px; overflow-y: auto;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.15);
+}
+.completions button {
+  width: 100%; text-align: left; border: 0; background: none; padding: 5px 8px; border-radius: 6px; cursor: pointer;
+  font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.completions button.active, .completions button:hover { background: var(--hover); }
+
+.todos {
+  max-width: 760px; width: 100%; margin: 0 auto; padding: 8px 24px 0; list-style: none;
+  display: grid; gap: 2px; max-height: 140px; overflow-y: auto; font-size: 13px;
+}
+.todos li { display: flex; gap: 8px; align-items: baseline; }
+.todos li.in_progress { font-weight: 500; }
+.todos li.done { color: var(--muted); text-decoration: line-through; }
+.todo-glyph { width: 12px; flex: none; color: var(--muted); text-decoration: none; }
+
+.prompt-card {
+  display: grid; gap: 8px; padding: 12px; border: 1px solid var(--accent); border-radius: 10px;
+  background: var(--surface); font-size: 13px; animation: rise 160ms ease-out;
+}
+.prompt-title { font-weight: 600; }
+.prompt-subject, .prompt-detail pre {
+  margin: 0; padding: 8px 10px; border-radius: 7px; background: var(--code-bg); font-family: var(--mono); font-size: 12px;
+  white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow-y: auto;
+}
+.prompt-detail summary { cursor: pointer; color: var(--muted); width: fit-content; margin-bottom: 6px; }
+.prompt-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.prompt-actions code { font-family: var(--mono); font-size: 11px; margin: 0 4px; }
+.prose-input { font-family: inherit; font-size: 13px; }
+
+/* ---------- sidebar search ---------- */
+.search { margin-bottom: 6px; }
+.search .text-input { height: 30px; font-size: 13px; }
+.hit {
+  display: grid; gap: 2px; text-align: left; padding: 7px 8px; border: 0; border-radius: 7px; background: none; cursor: pointer;
+}
+.hit:hover { background: var(--hover); }
+.hit-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hit-snippet { font-size: 12px; color: var(--muted); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.hit-snippet mark { background: none; color: var(--fg); font-weight: 600; }
+.search-empty { padding: 6px 8px; }
+
+/* ---------- journal decisions ---------- */
+.decision {
+  display: flex; align-items: center; gap: 8px; padding: 6px 10px; min-width: 0;
+  border: 1px dashed var(--border); border-radius: 9px; font-size: 13px;
+}
+.decision.failed .tool-dot { background: var(--error); }
+.decision-text { flex: none; font-weight: 500; }

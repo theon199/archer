@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::llm::Endpoint;
 use crate::mcp::McpConfig;
+use crate::tools::safety::{AllowRule, DEFAULT_DENIED};
 use crate::tools::{GROUPS, ToolConfig};
 
 const FILE: &str = "settings.json";
@@ -25,6 +26,14 @@ pub struct Settings {
     pub enabled_tools: Vec<String>,
     /// Folders the file tools may read.
     pub approved_folders: Vec<PathBuf>,
+    /// Folders the model may write to (after approval). Separate from `approved_folders`.
+    pub writable_folders: Vec<PathBuf>,
+    /// Command prefixes that run without asking.
+    pub allowed_commands: Vec<AllowRule>,
+    /// Command patterns that are always refused.
+    pub denied_patterns: Vec<String>,
+    /// The owner's "About me" text, always in the system prompt.
+    pub about_me: String,
     /// MCP servers in the standard `mcpServers` shape.
     pub mcp_servers: McpConfig,
 }
@@ -37,6 +46,10 @@ impl Default for Settings {
             // File tools are inert until a folder is approved, so all groups start on.
             enabled_tools: GROUPS.iter().map(|(id, _)| id.to_string()).collect(),
             approved_folders: Vec::new(),
+            writable_folders: Vec::new(),
+            allowed_commands: Vec::new(),
+            denied_patterns: DEFAULT_DENIED.iter().map(|p| p.to_string()).collect(),
+            about_me: String::new(),
             mcp_servers: McpConfig::new(),
         }
     }
@@ -69,6 +82,13 @@ impl Settings {
         self.enabled_tools.dedup();
         let mut seen = std::collections::HashSet::new();
         self.approved_folders.retain(|f| seen.insert(f.clone()));
+        let mut seen = std::collections::HashSet::new();
+        self.writable_folders.retain(|f| seen.insert(f.clone()));
+        self.allowed_commands.retain(|r| !r.prefix.trim().is_empty());
+        for r in &mut self.allowed_commands {
+            r.prefix = r.prefix.split_whitespace().collect::<Vec<_>>().join(" ");
+        }
+        self.denied_patterns = self.denied_patterns.iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
         let url = reqwest::Url::parse(&self.base_url).map_err(|e| format!("Base URL is not valid: {e}"))?;
         if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
             return Err("Base URL must start with http:// or https:// and include a host".into());
@@ -80,9 +100,11 @@ impl Settings {
         ToolConfig {
             enabled: self.enabled_tools.clone(),
             approved_folders: self.approved_folders.clone(),
+            writable_folders: self.writable_folders.clone(),
+            allowed_commands: self.allowed_commands.clone(),
+            denied_patterns: self.denied_patterns.clone(),
             notes_dir,
-            tavily_key: None,
-            memory_store: None,
+            ..ToolConfig::default()
         }
     }
 

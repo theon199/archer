@@ -11,6 +11,8 @@ use serde::Serialize;
 
 use crate::llm::{ChatClient, Delta, Message, ToolCall, ToolCallDelta, ToolSpec};
 use crate::tools::Registry;
+use crate::tools::safety::ApprovalRequest;
+use crate::tools::session::{Question, TodoItem};
 
 /// Model calls per user turn before giving up, so a looping model can't run forever.
 pub const MAX_ROUNDS: usize = 10;
@@ -24,6 +26,12 @@ pub enum AgentEvent {
     /// Emitted once the call's arguments are complete, before it runs.
     ToolCall { call: ToolCall },
     ToolResult { id: String, output: String, is_error: bool },
+    /// A tool waits for the owner to approve a write or command.
+    Approval { id: String, request: ApprovalRequest },
+    /// The `clarify` tool waits for the owner's answer.
+    Question { id: String, question: Question },
+    /// The chat's todo list changed.
+    Todo { items: Vec<TodoItem> },
 }
 
 /// A message to save, with the model's thinking kept alongside.

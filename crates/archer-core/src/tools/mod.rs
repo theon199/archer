@@ -5,6 +5,9 @@
 pub mod files;
 pub mod memory;
 pub mod notes;
+pub mod safety;
+pub mod session;
+pub mod terminal;
 pub mod web;
 
 use std::path::PathBuf;
@@ -26,22 +29,39 @@ pub trait Tool: Send + Sync {
 
 /// Permission groups as shown in Settings: (id, label).
 pub const GROUPS: &[(&str, &str)] = &[
-    ("files", "Read files in approved folders"),
+    ("files", "Read, search and edit files in approved folders (you approve each edit)"),
+    ("terminal", "Run commands in approved folders (you approve each one)"),
     ("notes", "Create and search notes"),
     ("web", "Search the web and fetch public pages"),
     ("memory", "Suggest memories (you approve each one)"),
+    ("history", "Search past chats"),
     ("mcp", "Use tools from MCP servers"),
 ];
 
+#[derive(Default)]
 pub struct ToolConfig {
     /// Group ids from [`GROUPS`].
     pub enabled: Vec<String>,
+    /// Readable folders.
     pub approved_folders: Vec<PathBuf>,
+    /// Folders `write_file` and `patch` may change. Also readable.
+    pub writable_folders: Vec<PathBuf>,
+    pub allowed_commands: Vec<safety::AllowRule>,
+    pub denied_patterns: Vec<String>,
     pub notes_dir: PathBuf,
     /// Enables `web_search` when set.
     pub tavily_key: Option<String>,
-    /// Enables `remember` when set.
-    pub memory_store: Option<Arc<Mutex<Store>>>,
+    /// Enables `remember`, `session_search`, `todo` and the decision journal.
+    pub store: Option<Arc<Mutex<Store>>>,
+    /// Shows approvals and questions to the owner. Without one, anything that
+    /// needs approval is refused and `clarify` is not offered.
+    pub host: Option<Arc<dyn safety::Host>>,
+    pub conversation_id: Option<i64>,
+    /// Default folder for `terminal`.
+    pub working_folder: Option<PathBuf>,
+    /// Where "Always allow" rules are saved.
+    pub settings_dir: Option<PathBuf>,
+    pub processes: Option<Arc<terminal::ProcessManager>>,
 }
 
 impl ToolConfig {
@@ -68,10 +88,34 @@ impl Registry {
     pub fn new(config: &ToolConfig, extra: Vec<Box<dyn Tool>>) -> Self {
         let on = |group: &str| config.enabled(group);
         let mut tools: Vec<Box<dyn Tool>> = Vec::new();
+        let readable: Vec<PathBuf> = config.approved_folders.iter().chain(&config.writable_folders).cloned().collect();
+        let roots = Arc::new(files::canonical_roots(&readable));
+        let writable = Arc::new(files::canonical_roots(&config.writable_folders));
+        let guard = Arc::new(safety::Guard {
+            denied: config.denied_patterns.clone(),
+            allowed: Mutex::new(config.allowed_commands.clone()),
+            host: config.host.clone(),
+            store: config.store.clone(),
+            conversation_id: config.conversation_id,
+            settings_dir: config.settings_dir.clone(),
+        });
         if on("files") {
-            let roots = Arc::new(files::canonical_roots(&config.approved_folders));
             tools.push(Box::new(files::ListFiles { roots: roots.clone() }));
-            tools.push(Box::new(files::ReadFile { roots }));
+            tools.push(Box::new(files::ReadFile { roots: roots.clone() }));
+            tools.push(Box::new(files::SearchFiles { roots: roots.clone() }));
+            tools.push(Box::new(files::WriteFile { roots: writable.clone(), guard: guard.clone() }));
+            tools.push(Box::new(files::Patch { roots: writable, guard: guard.clone() }));
+        }
+        if on("terminal") {
+            tools.push(Box::new(terminal::Terminal {
+                roots: roots.clone(),
+                guard,
+                working_folder: config.working_folder.clone(),
+                processes: config.processes.clone(),
+            }));
+            if let Some(pm) = &config.processes {
+                tools.push(Box::new(terminal::Process { processes: pm.clone() }));
+            }
         }
         if on("notes") {
             tools.push(Box::new(notes::CreateNote { dir: config.notes_dir.clone() }));
@@ -83,8 +127,20 @@ impl Registry {
                 tools.push(Box::new(web::WebSearch { api_key: key, endpoint: web::TAVILY_URL.into() }));
             }
         }
-        if let (true, Some(store)) = (on("memory"), &config.memory_store) {
-            tools.push(Box::new(memory::Remember { store: store.clone() }));
+        if let Some(store) = &config.store {
+            if on("memory") {
+                tools.push(Box::new(memory::Remember { store: store.clone() }));
+            }
+            if on("history") {
+                tools.push(Box::new(session::SessionSearch { store: store.clone() }));
+            }
+            // Todo and clarify only touch this chat and the owner, so they need no permission group.
+            if let Some(id) = config.conversation_id {
+                tools.push(Box::new(session::Todo { store: store.clone(), conversation_id: id, host: config.host.clone() }));
+            }
+        }
+        if let Some(host) = &config.host {
+            tools.push(Box::new(session::Clarify { host: host.clone() }));
         }
         tools.extend(extra);
         // First wins on a name clash, so a server can't shadow a built-in tool.

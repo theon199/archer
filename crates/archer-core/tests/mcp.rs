@@ -20,7 +20,7 @@ async fn lists_and_calls_tools_over_stdio() {
     assert_eq!(hub.status()[0].error, None);
     assert_eq!(hub.status()[0].tools, ["echo_srv__echo", "echo_srv__fail"]);
 
-    let tools = ToolConfig { enabled: vec![], approved_folders: vec![], notes_dir: std::env::temp_dir(), tavily_key: None, memory_store: None };
+    let tools = ToolConfig { enabled: vec![], approved_folders: vec![], notes_dir: std::env::temp_dir(), ..Default::default() };
     let registry = Registry::new(&tools, hub.tools());
     let ok = registry.call("echo_srv__echo", r#"{"text":"hi"}"#).await;
     assert_eq!((ok.text.as_str(), ok.is_error), ("echo: hi", false));

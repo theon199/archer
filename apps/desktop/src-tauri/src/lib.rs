@@ -9,8 +9,9 @@ use archer_core::config::{self, Settings};
 use archer_core::llm::ChatClient;
 use archer_core::store::Store;
 use archer_core::tools::GROUPS;
+use archer_core::tools::terminal::ProcessManager;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, RunEvent};
 
 /// What the UI sees. The key itself never leaves Rust; only whether one is stored.
 #[derive(Serialize)]
@@ -102,7 +103,12 @@ pub fn run() {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
             let store = Store::open(&dir.join("archer.db"))?;
-            app.manage(chat::ChatState { store: Arc::new(Mutex::new(store)), active: Mutex::new(HashMap::new()) });
+            app.manage(chat::ChatState {
+                store: Arc::new(Mutex::new(store)),
+                active: Mutex::new(HashMap::new()),
+                pending: Default::default(),
+                processes: Arc::new(ProcessManager::default()),
+            });
             app.manage(mcp::McpState::default());
             // A broken settings file shouldn't stop the app; Settings will show the error.
             if let Ok(settings) = Settings::load(&config_dir(app.handle())?) {
@@ -125,8 +131,21 @@ pub fn run() {
             chat::update_memory,
             chat::delete_memory,
             chat::journal,
+            chat::set_working_folder,
+            chat::context_files,
+            chat::get_todos,
+            chat::respond,
+            chat::complete_path,
+            chat::search_messages,
+            chat::decisions,
             mcp::mcp_status,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Archer");
+        .build(tauri::generate_context!())
+        .expect("error while building Archer")
+        .run(|app, event| {
+            // Background commands must not outlive the app.
+            if let RunEvent::Exit = event {
+                app.state::<chat::ChatState>().processes.kill_all();
+            }
+        });
 }
