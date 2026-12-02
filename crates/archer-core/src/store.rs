@@ -233,6 +233,16 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]';",
     // 7: coding harness mode per chat.
     "ALTER TABLE conversations ADD COLUMN mode TEXT NOT NULL DEFAULT 'chat';",
+    // 8: the left brain. Dreams are ideas, interests and guesses the model has
+    // overnight from approved memories; a confirmed guess becomes a memory.
+    "CREATE TABLE dreams (
+         id INTEGER PRIMARY KEY,
+         kind TEXT NOT NULL CHECK (kind IN ('idea', 'interest', 'guess')),
+         content TEXT NOT NULL,
+         status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new', 'kept', 'dismissed', 'confirmed', 'rejected')),
+         created_at INTEGER NOT NULL
+     );
+     CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
 ];
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -247,6 +257,18 @@ pub struct Memory {
     pub id: i64,
     pub content: String,
     pub status: MemoryStatus,
+    pub created_at: i64,
+}
+
+/// Something the left brain dreamt up. `kind` is idea, interest or guess;
+/// `status` is new, kept, dismissed, confirmed or rejected (the table's CHECK
+/// keeps both to those values).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Dream {
+    pub id: i64,
+    pub kind: String,
+    pub content: String,
+    pub status: String,
     pub created_at: i64,
 }
 
@@ -551,6 +573,53 @@ impl Store {
         self.db.execute("DELETE FROM memories WHERE id = ?1", [id]).map(drop)
     }
 
+    /// Active memories saved after `since` (epoch ms).
+    pub fn memories_since(&self, since: i64) -> Result<usize> {
+        self.db
+            .query_row("SELECT count(*) FROM memories WHERE status = 'active' AND created_at > ?1", [since], |r| r.get::<_, i64>(0))
+            .map(|n| n as usize)
+    }
+
+    /// Newest first.
+    pub fn dreams(&self) -> Result<Vec<Dream>> {
+        let mut q = self.db.prepare("SELECT id, kind, content, status, created_at FROM dreams ORDER BY id DESC")?;
+        q.query_map([], |r| Ok(Dream { id: r.get(0)?, kind: r.get(1)?, content: r.get(2)?, status: r.get(3)?, created_at: r.get(4)? }))?
+            .collect()
+    }
+
+    pub fn add_dream(&self, kind: &str, content: &str) -> Result<()> {
+        self.db.execute("INSERT INTO dreams (kind, content, created_at) VALUES (?1, ?2, ?3)", params![kind, content, now()]).map(drop)
+    }
+
+    /// The owner's answer to a dream. Confirming a guess saves it as an active
+    /// memory, which is how the left brain feeds the right. Returns false if
+    /// the dream no longer exists.
+    pub fn answer_dream(&mut self, id: i64, status: &str) -> Result<bool> {
+        let tx = self.db.transaction()?;
+        let content: Option<String> = tx
+            .query_row("SELECT content FROM dreams WHERE id = ?1 AND kind = 'guess'", [id], |r| r.get(0))
+            .optional()?;
+        if status == "confirmed" {
+            let Some(content) = content else { return Ok(false) }; // only guesses can be confirmed
+            tx.execute("INSERT INTO memories (content, status, created_at) VALUES (?1, 'active', ?2)", params![content, now()])?;
+        }
+        let n = tx.execute("UPDATE dreams SET status = ?2 WHERE id = ?1", params![id, status])?;
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// When the left brain last dreamt (epoch ms), 0 if never.
+    pub fn last_dream(&self) -> Result<i64> {
+        let v: Option<String> = self.db.query_row("SELECT value FROM kv WHERE key = 'last_dream'", [], |r| r.get(0)).optional()?;
+        Ok(v.and_then(|v| v.parse().ok()).unwrap_or(0))
+    }
+
+    pub fn set_last_dream(&self, at: i64) -> Result<()> {
+        self.db
+            .execute("INSERT INTO kv (key, value) VALUES ('last_dream', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [at.to_string()])
+            .map(drop)
+    }
+
     /// Newest first. Built from saved tool calls, so it covers every chat
     /// that still exists; deleting a chat removes its entries too.
     pub fn journal(&self, limit: usize) -> Result<Vec<JournalEntry>> {
@@ -720,6 +789,25 @@ mod tests {
         s.delete_memory(m.id).unwrap();
         assert_eq!(s.memories().unwrap().len(), 1);
         assert!(!s.update_memory(m.id, "x", MemoryStatus::Active).unwrap());
+    }
+
+    #[test]
+    fn confirmed_guess_becomes_memory() {
+        let mut s = Store::open_in_memory().unwrap();
+        s.add_dream("idea", "Build a bird feeder cam").unwrap();
+        s.add_dream("guess", "Works late at night").unwrap();
+        let d = s.dreams().unwrap();
+        let (guess, idea) = (d[0].id, d[1].id);
+        assert!(!s.answer_dream(idea, "confirmed").unwrap(), "ideas can't become memories");
+        assert!(s.answer_dream(guess, "confirmed").unwrap());
+        assert_eq!(s.active_memories().unwrap(), ["Works late at night"]);
+        assert!(s.answer_dream(idea, "kept").unwrap());
+        assert!(s.answer_dream(idea, "bogus").is_err(), "CHECK rejects unknown statuses");
+        assert_eq!(s.last_dream().unwrap(), 0);
+        s.set_last_dream(42).unwrap();
+        s.set_last_dream(43).unwrap();
+        assert_eq!(s.last_dream().unwrap(), 43);
+        assert_eq!(s.memories_since(43).unwrap(), 1);
 
         let c = s.create_conversation("hi").unwrap();
         s.add_message(c.id, &Message::user("hi"), "").unwrap();

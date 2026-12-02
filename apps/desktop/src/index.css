@@ -497,6 +497,62 @@
   .status.ok { color: #86efac; }
   .status.warn { color: #fcd34d; }
   .status.error { color: #fca5a5; }
+  .brain { grid-template-columns: 1fr 1fr; align-items: start; column-gap: 22px; }
+  .brain-half { display: grid; gap: 12px; min-width: 0; align-content: start; }
+  .brain-title { margin: 0; font-size: 13px; font-weight: 600; }
+  .mem-row { transition: border-color 140ms ease-out, background-color 140ms ease-out; }
+  .mem-row.linked { border-color: var(--border-bright); background: rgb(255 255 255 / 0.05); }
+
+  /* The brain: two hemispheres of neurons with their counts either side. */
+  .brain-viz { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr minmax(170px, 230px) 1fr; align-items: center; gap: 16px; padding: 2px 0 4px; }
+  .brain-stage { position: relative; }
+  .brain-stage svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .brain-side { display: grid; gap: 2px; min-width: 0; }
+  .brain-side.left { justify-items: end; text-align: right; }
+  .brain-side.right { justify-items: start; }
+  .brain-kicker { font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-muted); }
+  .brain-count { font-size: 30px; font-weight: 600; letter-spacing: -0.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .brain-what { font-size: 13px; color: var(--text-secondary); }
+  .brain-sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
+  .brain-dream { margin-top: 10px; }
+  .brain-progress { grid-column: 1 / -1; height: 2px; border-radius: 2px; background: var(--border-hairline); overflow: hidden; margin-top: -6px; }
+  .brain-progress span { display: block; height: 100%; background: var(--text-secondary); border-radius: inherit; transition: width 400ms ease-out; }
+
+  .lobe { transition: opacity 400ms ease-out; }
+  .lobe-fill { fill: url(#lobe); }
+  .lobe-edge { fill: none; stroke: rgb(255 255 255 / 0.18); stroke-width: 1; vector-effect: non-scaling-stroke; transition: stroke 400ms ease-out; }
+  .fold { fill: none; stroke: rgb(255 255 255 / 0.09); stroke-width: 1; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+  .callosum { fill: none; stroke: rgb(255 255 255 / 0.1); stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .asleep .lobe-L { opacity: 0.5; }
+  .dreaming .lobe-L .lobe-edge, .dreaming .callosum { stroke: rgb(139 92 246 / 0.55); }
+  .dreaming .lobe-L .lobe-fill { fill: rgb(139 92 246 / 0.05); }
+  .synapse { stroke: rgb(255 255 255 / 0.1); stroke-width: 1; vector-effect: non-scaling-stroke; transition: stroke 140ms ease-out; }
+  .synapse.hot { stroke: rgb(255 255 255 / 0.4); }
+  .spark { fill: rgb(255 255 255 / 0.85); }
+  .spark.cross { fill: #b49bfb; }
+  .neuron { cursor: pointer; }
+  .neuron .soma { fill: rgb(255 255 255 / 0.62); transition: fill 140ms ease-out; }
+  .neuron:hover .soma, .neuron.hot .soma { fill: var(--text-primary); }
+  .neuron.lit .soma { fill: var(--accent); }
+  .neuron .halo { fill: var(--accent); opacity: 0.18; animation: brain-breathe 2.8s ease-in-out infinite; }
+  .neuron .hit { fill: transparent; }
+  .ring { fill: none; stroke: rgb(255 255 255 / 0.5); stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
+  @keyframes brain-breathe { 0%, 100% { opacity: 0.1; } 50% { opacity: 0.32; } }
+  @media (prefers-reduced-motion: reduce) { .neuron .halo { animation: none; } }
+  .brain-tip {
+    position: absolute; z-index: 2; width: max-content; max-width: 220px; padding: 6px 9px; border-radius: 8px; pointer-events: none;
+    font-size: 12px; line-height: 1.4; color: var(--text-primary); background: rgb(16 18 24 / 0.96);
+    border: 1px solid var(--border-bright); box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
+    transform: translate(-50%, calc(-100% - 12px)); animation: fade 120ms ease-out;
+  }
+  .brain-tip.L { transform: translate(-85%, calc(-100% - 12px)); }
+  .brain-tip.R { transform: translate(-15%, calc(-100% - 12px)); }
+  @media (max-width: 700px) {
+    .brain { grid-template-columns: 1fr; }
+    .brain-viz { grid-template-columns: 1fr 1fr; align-items: start; }
+    .brain-stage { grid-column: 1 / -1; grid-row: 1; max-width: 230px; justify-self: center; width: 100%; }
+    .brain-side.left { justify-items: start; text-align: left; }
+  }
   .mem-group { display: grid; gap: 6px; }
   .mem-group h3 { margin: 0; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
   .mem-row {

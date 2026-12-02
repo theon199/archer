@@ -11,7 +11,7 @@ use archer_core::config::Settings;
 use archer_core::store::{Schedule, now};
 use archer_core::subagents::{ChildStatus, Runner, Subagents, TurnEnd};
 use archer_core::tools::safety::{Host, PREAPPROVED};
-use archer_core::{export, schedule, skills};
+use archer_core::{dream, export, schedule, skills};
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
@@ -21,6 +21,8 @@ use tauri_plugin_notification::NotificationExt;
 use tokio::sync::oneshot;
 
 use crate::chat::{ChatState, check_folder, db, load_settings, run_turn};
+use archer_core::config;
+use archer_core::store::Dream;
 use crate::{config_dir, skills_dir};
 
 /// Open prompts from background turns: prompt id to (conversation, event).
@@ -148,6 +150,57 @@ pub fn start_scheduler(app: AppHandle) {
             tokio::time::sleep(std::time::Duration::from_secs(20)).await;
         }
     });
+}
+
+/// Checks every 10 minutes whether the left brain should dream (see `dream::due`).
+pub fn start_dreamer(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+            let due = dream::due_now(&app.state::<ChatState>().store.lock().unwrap());
+            if due {
+                // ponytail: a failed dream waits for the next night; the error is only visible via Dream now.
+                let _ = dream_once(&app).await;
+            }
+        }
+    });
+}
+
+async fn dream_once(app: &AppHandle) -> Result<usize, String> {
+    let settings = load_settings(app)?;
+    if settings.model.is_empty() {
+        return Err("Choose a model in Settings first.".into());
+    }
+    let client = settings.client(config::load_api_key()?)?;
+    dream::run(&app.state::<ChatState>().store, &client).await
+}
+
+#[derive(Serialize)]
+pub struct DreamsView {
+    dreams: Vec<Dream>,
+    last_dream: i64,
+    min_memories: usize,
+}
+
+#[tauri::command]
+pub fn list_dreams(state: State<ChatState>) -> Result<DreamsView, String> {
+    let store = state.store.lock().unwrap();
+    Ok(DreamsView { dreams: db(store.dreams())?, last_dream: db(store.last_dream())?, min_memories: dream::MIN_MEMORIES })
+}
+
+/// Dream right away, whatever the hour or memory count. Returns how many new dreams came back.
+#[tauri::command]
+pub async fn dream_now(app: AppHandle) -> Result<usize, String> {
+    dream_once(&app).await
+}
+
+/// kept or dismissed for any dream; confirmed (saved as a memory) or rejected for a guess.
+#[tauri::command]
+pub fn answer_dream(state: State<ChatState>, id: i64, status: String) -> Result<(), String> {
+    match db(state.store.lock().unwrap().answer_dream(id, &status))? {
+        true => Ok(()),
+        false => Err("that dream no longer exists".into()),
+    }
 }
 
 fn spawn_task(app: &AppHandle, task: Schedule) {

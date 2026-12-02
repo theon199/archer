@@ -97,7 +97,11 @@ export default function App() {
 
   const refresh = useCallback(() => {
     api.listConversations().then(setConversations, (e) => setError(String(e)))
-    api.listMemories().then((m) => setPendingMemories(m.filter((x) => x.status === 'pending').length), () => {})
+    // The badge counts suggested memories plus unanswered dreams.
+    Promise.all([api.listMemories(), api.listDreams()]).then(
+      ([m, d]) => setPendingMemories(m.filter((x) => x.status === 'pending').length + d.dreams.filter((x) => x.status === 'new').length),
+      () => {},
+    )
   }, [])
 
   useEffect(() => {

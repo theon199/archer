@@ -5,6 +5,7 @@ pub mod agent;
 pub mod checkpoint;
 pub mod config;
 pub mod context;
+pub mod dream;
 pub mod export;
 pub mod hooks;
 pub mod llm;

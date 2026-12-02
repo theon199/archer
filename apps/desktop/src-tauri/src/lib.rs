@@ -205,6 +205,7 @@ pub fn run() {
             let runner = Arc::new(background::DesktopRunner { app: app.handle().clone() });
             app.manage(archer_core::subagents::Subagents::new(store, runner));
             background::start_scheduler(app.handle().clone());
+            background::start_dreamer(app.handle().clone());
             app.manage(mcp::McpState::default());
             app.manage(Arc::new(archer_core::tools::browser::Browser::new(dir.join("browser-profile"), dir.join("captures"))));
             // A broken settings file shouldn't stop the app; Settings will show the error.
@@ -274,6 +275,9 @@ pub fn run() {
             background::delete_skill,
             background::set_skill_enabled,
             background::export_chats,
+            background::list_dreams,
+            background::dream_now,
+            background::answer_dream,
             chat::set_mode,
             chat::coding_status,
             chat::computer_permissions,

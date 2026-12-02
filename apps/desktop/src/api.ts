@@ -161,6 +161,13 @@ export const addMemory = (content: string) => invoke<Memory>('add_memory', { con
 export const updateMemory = (id: number, content: string, status: MemoryStatus) =>
   invoke<void>('update_memory', { id, content, status })
 export const deleteMemory = (id: number) => invoke<void>('delete_memory', { id })
+
+export type DreamKind = 'idea' | 'interest' | 'guess'
+export type DreamStatus = 'new' | 'kept' | 'dismissed' | 'confirmed' | 'rejected'
+export type Dream = { id: number; kind: DreamKind; content: string; status: DreamStatus; created_at: number }
+export const listDreams = () => invoke<{ dreams: Dream[]; last_dream: number; min_memories: number }>('list_dreams')
+export const dreamNow = () => invoke<number>('dream_now')
+export const answerDream = (id: number, status: DreamStatus) => invoke<void>('answer_dream', { id, status })
 export const journal = (limit?: number) => invoke<JournalEntry[]>('journal', { limit })
 export const mcpStatus = () => invoke<McpStatus>('mcp_status')
 
