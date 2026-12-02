@@ -4,6 +4,23 @@ Build the Archer features that depend on outside accounts, downloads or OS permi
 
 Everything here must be **dormant until configured**: the feature is hidden or shows a short "set this up" note with a link to its Settings section, and nothing calls an outside service without a key the owner entered. Keys go in the OS keychain like the existing Tavily key. Build and test each piece against mocks or fakes, mark real checks as pending in docs/v1-todo.md, and never claim a mocked service as a verified integration. Do not create accounts, buy anything, or download large models yourself; leave those to the owner.
 
+## Planned features at a glance
+
+- Voice mode: push-to-talk and hands-free speech input
+- Speech-to-text: local whisper.cpp or an OpenAI-compatible transcription endpoint
+- Spoken replies: local Piper voice or an OpenAI-compatible speech endpoint
+- `text_to_speech` tool that saves audio to a file
+- "Hey Archer" wake word with openWakeWord, plus a listening indicator
+- `image_generate` tool (text-to-image and image-to-image) via FAL.ai or an OpenAI-compatible images endpoint
+- `x_search` tool for X (Twitter) posts via xAI
+- Browserbase as an optional cloud backend for the browser tools
+- `computer_use` desktop control: screenshot, click, drag, scroll, type, key, list and focus apps
+- macOS permission detection for Accessibility and Screen Recording
+- Docker sandbox backend for the terminal and `execute_code` tools
+- SSH backend for running terminal commands on a saved host
+- Cloud model presets for OpenRouter, OpenAI and Anthropic, plugged into the fallback list
+- `docs/owner-setup.md` with setup steps for each feature
+
 ## Build
 
 1. **Voice mode**: a microphone button for push-to-talk, and an optional hands-free mode. Speech-to-text through either a local whisper.cpp model file (path set in Settings) or an OpenAI-compatible `/audio/transcriptions` endpoint with a key. Spoken replies through either a local Piper voice file or an OpenAI-compatible `/audio/speech` endpoint. A `text_to_speech` tool that saves audio to a file.
