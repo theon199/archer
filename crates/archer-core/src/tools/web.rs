@@ -19,6 +19,8 @@ use super::{Tool, ToolResult, arg};
 use crate::llm::ToolSpec;
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+/// Characters returned per call, under the registry's 16k cut so the paging note survives.
+const WINDOW: usize = 14_000;
 
 pub struct WebFetch {
     /// Renders pages that need JavaScript (set when the browser tools are on).
@@ -30,22 +32,58 @@ impl Tool for WebFetch {
         ToolSpec::function(
             "web_fetch",
             "Download a public http(s) page and return its main content as Markdown. Pages that need JavaScript are \
-             rendered in the local browser when the browser tools are on. Redirects are reported, not followed.",
+             rendered in the local browser when the browser tools are on. Redirects are reported, not followed. \
+             Long pages come in parts: the first part lists the page's sections, and the end of each part says the \
+             `start` to pass for the next.",
             json!({
                 "type": "object",
-                "properties": { "url": { "type": "string" } },
+                "properties": {
+                    "url": { "type": "string" },
+                    "start": { "type": "integer", "minimum": 0, "description": "Character offset to read from (default 0)." }
+                },
                 "required": ["url"]
             }),
         )
     }
 
     fn call(&self, args: Value) -> BoxFuture<'_, ToolResult> {
-        async move { fetch_with(arg(&args, "url")?, self.browser.as_ref()).await }.boxed()
+        async move {
+            let start = args.get("start").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let text = fetch_with(arg(&args, "url")?, self.browser.as_ref()).await?;
+            Ok(window(&text, start))
+        }
+        .boxed()
     }
 }
 
 pub async fn fetch(raw: &str) -> ToolResult {
     fetch_with(raw, None).await
+}
+
+/// One part of a long page, from character `start`: the first part lists the
+/// Markdown headings so the model can see what lies past the cut, and every
+/// part ends by saying where the next one starts.
+pub fn window(text: &str, start: usize) -> String {
+    let total = text.chars().count();
+    if start == 0 && total <= WINDOW {
+        return text.to_string();
+    }
+    if start >= total {
+        return format!("[start={start} is past the end; the page has {total} characters]");
+    }
+    let mut out = String::new();
+    if start == 0 {
+        let heads: Vec<&str> = text.lines().filter(|l| l.starts_with('#')).take(40).collect();
+        if !heads.is_empty() {
+            out = format!("[Long page ({total} characters). Sections:\n{}]\n\n", heads.join("\n"));
+        }
+    }
+    let end = (start + WINDOW.saturating_sub(out.chars().count())).min(total);
+    out.extend(text.chars().skip(start).take(end - start));
+    if end < total {
+        out.push_str(&format!("\n\n[Showing characters {start}\u{2013}{end} of {total}. Call web_fetch with start={end} for more.]"));
+    }
+    out
 }
 
 /// The readable part of a page as Markdown: `<article>` or `<main>` when
@@ -204,6 +242,20 @@ mod tests {
         let app = "<html><body><div id=root></div><script src=app.js></script></body></html>";
         assert!(needs_js(app, &readable(app)));
         assert!(!needs_js(page, &"word ".repeat(100)));
+    }
+
+    #[test]
+    fn long_pages_come_in_parts_with_an_outline() {
+        let page = format!("# Intro\n{}\n## Updates\n{}", "a".repeat(10_000), "b".repeat(10_000));
+        assert_eq!(window("short", 0), "short");
+        let first = window(&page, 0);
+        assert!(first.starts_with("[Long page (") && first.contains("# Intro\n## Updates]"), "{}", &first[..80]);
+        assert!(first.chars().count() < 16_000);
+        let next: usize = first.rsplit("start=").next().unwrap().trim_end_matches(" for more.]").parse().unwrap();
+        let second = window(&page, next);
+        assert!(second.ends_with('b') && !second.contains("[Showing"), "last part has no paging note");
+        assert!(first.matches('a').count() + second.matches('a').count() >= 10_000, "nothing skipped between parts");
+        assert!(window(&page, 99_999).contains("past the end"));
     }
 
     #[tokio::test]

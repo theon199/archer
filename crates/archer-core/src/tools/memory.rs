@@ -64,7 +64,11 @@ pub struct PromptContext<'a> {
 /// The system message for a turn: who the owner is, approved memories, and
 /// the working folder with its instruction files.
 pub fn system_message(ctx: &PromptContext) -> Message {
-    let mut text = String::from("You are Archer, the owner's private assistant, running on their own computer.");
+    // ponytail: date only, so the prompt stays the same (and cacheable) all day.
+    let mut text = format!(
+        "You are Archer, the owner's private assistant, running on their own computer. Today is {}.",
+        chrono::Local::now().format("%A, %B %-d, %Y")
+    );
     for block in [Some(ctx.persona_file), ctx.persona].into_iter().flatten().map(str::trim).filter(|b| !b.is_empty()) {
         text.push_str(&format!("\n\n{block}"));
     }

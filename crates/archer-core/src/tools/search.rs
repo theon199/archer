@@ -34,6 +34,52 @@ pub struct Hit {
     pub title: String,
     pub url: String,
     pub snippet: String,
+    /// When the engine says the page was published ("3 days ago", "Nov 19, 2026").
+    pub date: Option<String>,
+}
+
+/// How recent results must be: `day`, `week`, `month` or `year` (from the tool's `freshness`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Fresh {
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+impl Fresh {
+    pub fn parse(s: &str) -> Option<Fresh> {
+        match s {
+            "day" => Some(Fresh::Day),
+            "week" => Some(Fresh::Week),
+            "month" => Some(Fresh::Month),
+            "year" => Some(Fresh::Year),
+            _ => None,
+        }
+    }
+    fn word(self) -> &'static str {
+        match self {
+            Fresh::Day => "day",
+            Fresh::Week => "week",
+            Fresh::Month => "month",
+            Fresh::Year => "year",
+        }
+    }
+    fn letter(self) -> &'static str {
+        &self.word()[..1]
+    }
+    /// Bing's `filters` value: built-in day/week/month ranges, an explicit day range for a year.
+    fn bing(self) -> String {
+        match self {
+            Fresh::Day => r#"ex1:"ez1""#.into(),
+            Fresh::Week => r#"ex1:"ez2""#.into(),
+            Fresh::Month => r#"ex1:"ez3""#.into(),
+            Fresh::Year => {
+                let today = chrono::Utc::now().timestamp() / 86_400;
+                format!(r#"ex1:"ez5_{}_{today}""#, today - 365)
+            }
+        }
+    }
 }
 
 pub enum Backend {
@@ -91,29 +137,49 @@ impl Backend {
         }
     }
 
-    async fn search(&self, client: &reqwest::Client, query: &str, max: usize) -> Result<Vec<Hit>, String> {
+    async fn search(&self, client: &reqwest::Client, query: &str, max: usize, fresh: Option<Fresh>) -> Result<Vec<Hit>, String> {
+        let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
         let hits = match self {
             Backend::Searxng { base_url } => {
-                let v: Value = json_get(client.get(format!("{base_url}/search")).query(&[("q", query), ("format", "json")])).await?;
-                parse_results(&v, "/results", "title", "url", "content")
+                let mut q = vec![("q", query.to_string()), ("format", "json".into())];
+                q.extend(fresh.map(|f| ("time_range", f.word().into())));
+                parse_results(&json_get(client.get(format!("{base_url}/search")).query(&q)).await?, "/results", "title", "url", "content", "publishedDate")
             }
             Backend::Brave { key, endpoint } => {
-                let req = client.get(endpoint).query(&[("q", query), ("count", &max.to_string())]).header("X-Subscription-Token", key).header("Accept", "application/json");
-                parse_results(&json_get(req).await?, "/web/results", "title", "url", "description")
+                let mut q = vec![("q", query.to_string()), ("count", max.to_string())];
+                q.extend(fresh.map(|f| ("freshness", format!("p{}", f.letter()))));
+                let req = client.get(endpoint).query(&q).header("X-Subscription-Token", key).header("Accept", "application/json");
+                parse_results(&json_get(req).await?, "/web/results", "title", "url", "description", "age")
             }
             Backend::Tavily { key, endpoint } => {
-                let req = client.post(endpoint).bearer_auth(key).json(&json!({ "query": query, "max_results": max }));
-                parse_results(&json_get(req).await?, "/results", "title", "url", "content")
+                let mut body = json!({ "query": query, "max_results": max });
+                if let Some(f) = fresh {
+                    body["time_range"] = f.word().into();
+                }
+                parse_results(&json_get(client.post(endpoint).bearer_auth(key).json(&body)).await?, "/results", "title", "url", "content", "published_date")
             }
-            Backend::Bing { endpoint } => parse_bing(&html_get(client.get(endpoint).query(&[("q", query), ("setlang", "en")])).await?),
-            Backend::DuckDuckGo { endpoint } => parse_ddg(&html_get(client.post(endpoint).form(&[("q", query)])).await?)?,
+            Backend::Bing { endpoint } => {
+                let mut q = vec![("q", query.to_string()), ("setlang", "en".into())];
+                q.extend(fresh.map(|f| ("filters", f.bing())));
+                parse_bing(&html_get(client.get(endpoint).query(&q)).await?)
+            }
+            Backend::DuckDuckGo { endpoint } => {
+                let mut form = vec![("q", query.to_string())];
+                form.extend(fresh.map(|f| ("df", f.letter().to_string())));
+                parse_ddg(&html_get(client.post(endpoint).form(&form)).await?)?
+            }
+            // ponytail: Mojeek has no time filter, so `freshness` is ignored here; the dates shown let the model judge.
             Backend::Mojeek { endpoint } => parse_mojeek(&html_get(client.get(endpoint).query(&[("q", query)])).await?),
             Backend::Browser { browser, settings } => {
-                let q: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-                let page = browser.render(settings, &format!("{DDG_URL}?q={q}")).await?;
+                let q = enc(query);
+                let df = fresh.map(|f| format!("&df={}", f.letter())).unwrap_or_default();
+                let page = browser.render(settings, &format!("{DDG_URL}?q={q}{df}")).await?;
                 match parse_ddg(&page.html) {
                     Ok(h) if !h.is_empty() => h,
-                    _ => parse_bing(&browser.render(settings, &format!("{BING_URL}?q={q}&setlang=en")).await?.html),
+                    _ => {
+                        let filters = fresh.map(|f| format!("&filters={}", enc(&f.bing()))).unwrap_or_default();
+                        parse_bing(&browser.render(settings, &format!("{BING_URL}?q={q}&setlang=en{filters}")).await?.html)
+                    }
                 }
             }
         };
@@ -139,13 +205,13 @@ async fn html_get(req: reqwest::RequestBuilder) -> Result<String, String> {
     res.text().await.map_err(|e| e.to_string())
 }
 
-fn parse_results(v: &Value, list: &str, title: &str, url: &str, snippet: &str) -> Vec<Hit> {
+fn parse_results(v: &Value, list: &str, title: &str, url: &str, snippet: &str, date: &str) -> Vec<Hit> {
     let s = |r: &Value, k: &str| r.get(k).and_then(Value::as_str).unwrap_or_default().trim().to_string();
     v.pointer(list)
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .map(|r| Hit { title: s(r, title), url: s(r, url), snippet: clean(&s(r, snippet)) })
+        .map(|r| Hit { title: s(r, title), url: s(r, url), snippet: clean(&s(r, snippet)), date: Some(s(r, date)).filter(|d| !d.is_empty()) })
         .filter(|h| h.url.starts_with("http"))
         .collect()
 }
@@ -158,10 +224,29 @@ fn re(pattern: &str) -> regex::Regex {
 pub fn clean(fragment: &str) -> String {
     static TAGS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let text = TAGS.get_or_init(|| re(r"(?s)<[^>]*>")).replace_all(fragment, "");
-    let mut out = text.replace("&nbsp;", " ").replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&lt;", "<").replace("&gt;", ">");
+    let mut out = text.replace("&nbsp;", " ").replace("&ensp;", " ").replace("&middot;", "\u{b7}").replace("&quot;", "\"").replace("&#39;", "'").replace("&#x27;", "'").replace("&lt;", "<").replace("&gt;", ">");
     out = re(r"&#(\d+);").replace_all(&out, |c: &regex::Captures| c[1].parse::<u32>().ok().and_then(char::from_u32).map(String::from).unwrap_or_default()).into_owned();
     out = out.replace("&amp;", "&");
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Engines start snippets with the publish date ("3 days ago · ...", "Nov 19, 2026 · ...");
+/// that date moves into `Hit::date`.
+fn split_date(snippet: String) -> (String, Option<String>) {
+    static DATE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = DATE.get_or_init(|| {
+        re(r"^((?:\d+|an?) (?:minute|hour|day|week|month|year)s? ago|[A-Z][a-z]{2,8}\.? \d{1,2}, \d{4}|\d{1,2} [A-Z][a-z]{2,8}\.? \d{4}|\d{4}-\d{2}-\d{2})\s*[\x{b7}\x{2022}\x{2013}\x{2014}|-]\s*")
+    });
+    match re.captures(&snippet) {
+        Some(c) => (snippet[c[0].len()..].to_string(), Some(c[1].to_string())),
+        None => (snippet, None),
+    }
+}
+
+/// A `Hit` from scraped title, URL and snippet, with any leading date split off.
+fn scraped(title: &str, url: String, snippet: String) -> Hit {
+    let (snippet, date) = split_date(snippet);
+    Hit { title: clean(title), url, snippet, date }
 }
 
 fn attr(tag: &str, name: &str) -> Option<String> {
@@ -187,7 +272,8 @@ pub fn parse_bing(html: &str) -> Vec<Hit> {
             let b = b.as_str();
             let c = link.captures(b)?;
             let url = bing_target(&attr(&c[1], "href")?);
-            Some(Hit { title: clean(&c[2]), url, snippet: snip.captures(b).map(|s| clean(&s[1])).unwrap_or_default() })
+            let snippet = snip.captures(b).map(|s| clean(&s[1])).unwrap_or_default();
+            Some(scraped(&c[2], url, snippet.trim_end_matches("Read more").trim_end().to_string()))
         })
         .filter(|h| h.url.starts_with("http"))
         .collect()
@@ -207,7 +293,7 @@ pub fn parse_ddg(html: &str) -> Result<Vec<Hit>, String> {
             let href = attr(&c[1], "href")?;
             let full = if href.starts_with("//") { format!("https:{href}") } else { href };
             let url = url::Url::parse(&full).ok().and_then(|u| u.query_pairs().find(|(k, _)| k == "uddg").map(|(_, v)| v.into_owned())).unwrap_or(full);
-            Some(Hit { title: clean(&c[2]), url, snippet: snippets.get(i).cloned().unwrap_or_default() })
+            Some(scraped(&c[2], url, snippets.get(i).cloned().unwrap_or_default()))
         })
         .filter(|h| h.url.starts_with("http") && !h.url.contains("duckduckgo.com/y.js"))
         .collect())
@@ -218,44 +304,83 @@ pub fn parse_mojeek(html: &str) -> Vec<Hit> {
     let snippets: Vec<String> = snip.captures_iter(html).map(|c| clean(&c[1])).collect();
     link.captures_iter(html)
         .enumerate()
-        .filter_map(|(i, c)| Some(Hit { title: clean(&c[2]), url: attr(&c[1], "href")?, snippet: snippets.get(i).cloned().unwrap_or_default() }))
+        .filter_map(|(i, c)| Some(scraped(&c[2], attr(&c[1], "href")?, snippets.get(i).cloned().unwrap_or_default())))
         .filter(|h| h.url.starts_with("http"))
         .collect()
 }
 
-/// The `web_search` tool: tries each backend until one returns results.
+/// Site key for diversity: the host without `www.`.
+fn site(url: &str) -> String {
+    url::Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_lowercase())).unwrap_or_default()
+}
+
+/// Takes turns between the lists, drops repeated URLs and keeps at most
+/// `PER_SITE` results from one site, so one engine or one site can't fill the answer.
+pub fn merge(lists: &[Vec<Hit>], max: usize) -> Vec<Hit> {
+    const PER_SITE: usize = 2;
+    let (mut seen, mut per_site, mut out) = (std::collections::HashSet::new(), std::collections::HashMap::<String, usize>::new(), Vec::new());
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    for h in (0..longest).flat_map(|i| lists.iter().filter_map(move |l| l.get(i))) {
+        let n = per_site.entry(site(&h.url)).or_default();
+        if *n < PER_SITE && seen.insert(h.url.trim_end_matches('/').to_lowercase().replacen("://www.", "://", 1)) {
+            *n += 1;
+            out.push(h.clone());
+        }
+    }
+    out.truncate(max);
+    out
+}
+
+/// The `web_search` tool: asks two backends and merges their results, moving
+/// down the list past the ones that fail.
 pub struct WebSearch {
     pub backends: Vec<Backend>,
 }
 
 impl WebSearch {
-    pub async fn run(&self, query: &str, max: usize) -> ToolResult {
+    pub async fn run(&self, query: &str, max: usize, fresh: Option<Fresh>) -> ToolResult {
+        const WANT: usize = 2;
+        if self.backends.is_empty() {
+            return Err("no search backends are on; turn some on in Settings > Web search".into());
+        }
         let client = reqwest::Client::builder().timeout(Duration::from_secs(12)).build().map_err(|e| e.to_string())?;
-        let mut failed = Vec::new();
-        for b in &self.backends {
-            match b.search(&client, query, max).await {
+        let good = |r: &Result<Vec<Hit>, String>| matches!(r, Ok(h) if !h.is_empty());
+        // The first two run at the same time; the rest only fill in for failures.
+        let (first, rest) = self.backends.split_at(WANT.min(self.backends.len()));
+        let mut answers: Vec<_> = first.iter().zip(futures_util::future::join_all(first.iter().map(|b| b.search(&client, query, max, fresh))).await).collect();
+        for b in rest {
+            if answers.iter().filter(|(_, r)| good(r)).count() >= WANT {
+                break;
+            }
+            answers.push((b, b.search(&client, query, max, fresh).await));
+        }
+        let (mut lists, mut used, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        for (b, r) in answers {
+            match r {
                 Ok(hits) if !hits.is_empty() => {
-                    let mut seen = std::collections::HashSet::new();
-                    let list: Vec<String> = hits
-                        .iter()
-                        .filter(|h| seen.insert(h.url.trim_end_matches('/').to_string()))
-                        .enumerate()
-                        .map(|(i, h)| format!("[{}] {}\n{}\n{}", i + 1, h.title, h.url, h.snippet).trim_end().to_string())
-                        .collect();
-                    let note = if failed.is_empty() { String::new() } else { format!(" (after {} failed)", failed.join("; ")) };
-                    return Ok(format!("Results from {}{note}:\n\n{}", b.name(), list.join("\n\n")));
+                    lists.push(hits);
+                    used.push(b.name());
                 }
                 Ok(_) => failed.push(format!("{}: no results", b.name())),
                 Err(e) => failed.push(format!("{}: {e}", b.name())),
             }
         }
-        if self.backends.is_empty() {
-            return Err("no search backends are on; turn some on in Settings > Web search".into());
+        if lists.is_empty() {
+            return Err(format!(
+                "every search backend failed ({}). Try again later, run a SearXNG instance, add a Brave or Tavily key, or turn on the browser tools for the local browser fallback.",
+                failed.join("; ")
+            ));
         }
-        Err(format!(
-            "every search backend failed ({}). Try again later, run a SearXNG instance, add a Brave or Tavily key, or turn on the browser tools for the local browser fallback.",
-            failed.join("; ")
-        ))
+        let list: Vec<String> = merge(&lists, max)
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let date = h.date.as_ref().map(|d| format!(" ({d})")).unwrap_or_default();
+                format!("[{}] {}\n{}{date}\n{}", i + 1, h.title, h.url, h.snippet).trim_end().to_string()
+            })
+            .collect();
+        let note = if failed.is_empty() { String::new() } else { format!(" (after {} failed)", failed.join("; ")) };
+        Ok(format!("Results from {}{note}:\n\n{}", used.join(" + "), list.join("\n\n")))
     }
 }
 
@@ -263,12 +388,17 @@ impl Tool for WebSearch {
     fn spec(&self) -> ToolSpec {
         ToolSpec::function(
             "web_search",
-            "Search the web. Returns numbered results with URLs; cite the URLs you rely on, and use web_fetch to read a page.",
+            "Search the web. Returns numbered results with URLs and, when known, publish dates; cite the URLs you rely on, and use web_fetch to read a page.",
             json!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string" },
-                    "max_results": { "type": "integer", "minimum": 1, "maximum": 10 }
+                    "max_results": { "type": "integer", "minimum": 1, "maximum": 10 },
+                    "freshness": {
+                        "type": "string",
+                        "enum": ["day", "week", "month", "year"],
+                        "description": "Only results from about this long ago. Set it for news, latest or recent questions."
+                    }
                 },
                 "required": ["query"]
             }),
@@ -281,8 +411,12 @@ impl Tool for WebSearch {
             if query.is_empty() {
                 return Err("query is empty".into());
             }
-            let max = args.get("max_results").and_then(Value::as_u64).unwrap_or(5).clamp(1, 10) as usize;
-            self.run(query, max).await
+            let max = args.get("max_results").and_then(Value::as_u64).unwrap_or(8).clamp(1, 10) as usize;
+            let fresh = match args.get("freshness").and_then(Value::as_str) {
+                None | Some("") => None,
+                Some(f) => Some(Fresh::parse(f).ok_or("freshness must be day, week, month or year")?),
+            };
+            self.run(query, max, fresh).await
         }
         .boxed()
     }
@@ -300,10 +434,52 @@ mod tests {
 
     #[test]
     fn engine_pages_parse() {
-        assert_eq!(parse_bing(BING), [Hit { title: "Rust Programming Language".into(), url: "https://rust-lang.org/".into(), snippet: "A language empowering everyone & more.".into() }]);
-        assert_eq!(parse_ddg(DDG).unwrap(), [Hit { title: "The Rust Book".into(), url: "https://doc.rust-lang.org/book/".into(), snippet: "Learn Rust's basics.".into() }]);
+        assert_eq!(parse_bing(BING), [Hit { title: "Rust Programming Language".into(), url: "https://rust-lang.org/".into(), snippet: "A language empowering everyone & more.".into(), date: None }]);
+        assert_eq!(parse_ddg(DDG).unwrap(), [Hit { title: "The Rust Book".into(), url: "https://doc.rust-lang.org/book/".into(), snippet: "Learn Rust's basics.".into(), date: None }]);
         assert!(parse_ddg("<div id=\"anomaly-modal\"></div>").is_err(), "bot check is a failure, not zero results");
         assert_eq!(parse_mojeek(MOJEEK)[0].snippet, "Fast & safe.");
+    }
+
+    fn hit(url: &str) -> Hit {
+        Hit { title: url.into(), url: url.into(), snippet: String::new(), date: None }
+    }
+
+    #[test]
+    fn merge_takes_turns_dedupes_and_caps_each_site() {
+        let a = vec![hit("https://wiki.org/1"), hit("https://wiki.org/2"), hit("https://wiki.org/3"), hit("https://news.com/a")];
+        let b = vec![hit("https://www.wiki.org/1/"), hit("https://ign.com/x")];
+        let urls: Vec<_> = merge(&[a, b], 10).into_iter().map(|h| h.url).collect();
+        assert_eq!(urls, ["https://wiki.org/1", "https://wiki.org/2", "https://ign.com/x", "https://news.com/a"]);
+    }
+
+    #[test]
+    fn snippet_dates_are_split_off() {
+        assert_eq!(split_date("3 days ago \u{b7} Rockstar shared a trailer".into()), ("Rockstar shared a trailer".into(), Some("3 days ago".into())));
+        assert_eq!(split_date("Nov 19, 2026 - Patch notes".into()).1.as_deref(), Some("Nov 19, 2026"));
+        assert_eq!(split_date("Version 2 - released".into()).1, None);
+        let bing = BING.replace("A language", "<span class=\"news_dt\">1 day ago</span>&nbsp;&#183;&#32;A language");
+        assert_eq!(parse_bing(&bing)[0].date.as_deref(), Some("1 day ago"));
+    }
+
+    #[tokio::test]
+    async fn two_backends_are_merged_and_freshness_is_sent() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(query_param("freshness", "pw"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"web": {"results": [{"title": "B", "url": "https://b.example", "description": "d", "age": "2 days ago"}]}})))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [{"title": "T", "url": "https://t.example", "content": "c"}]})))
+            .mount(&server)
+            .await;
+        let s = WebSearch {
+            backends: vec![Backend::Brave { key: "k".into(), endpoint: server.uri() }, Backend::Tavily { key: "k".into(), endpoint: server.uri() }],
+        };
+        let out = s.run("q", 5, Some(Fresh::Week)).await.unwrap();
+        assert_eq!(out, "Results from Brave Search + Tavily:\n\n[1] B\nhttps://b.example (2 days ago)\nd\n\n[2] T\nhttps://t.example\nc");
+        let tavily_body: Value = server.received_requests().await.unwrap().iter().find(|r| r.method.as_str() == "POST").unwrap().body_json().unwrap();
+        assert_eq!(tavily_body["time_range"], "week");
     }
 
     #[tokio::test]
@@ -319,7 +495,7 @@ mod tests {
             ],
         };
         Mock::given(method("GET")).and(wiremock::matchers::path("/b")).respond_with(ResponseTemplate::new(200).set_body_string(BING)).mount(&server).await;
-        let out = s.run("rust", 5).await.unwrap();
+        let out = s.run("rust", 5, None).await.unwrap();
         assert!(out.starts_with("Results from Bing (after DuckDuckGo: answered 202"), "{out}");
         assert!(out.contains("Mojeek: answered 403"), "{out}");
         assert!(out.contains("[1] Rust Programming Language\nhttps://rust-lang.org/"), "{out}");
@@ -339,16 +515,16 @@ mod tests {
             .mount(&server)
             .await;
         let brave = WebSearch { backends: vec![Backend::Brave { key: "brave-k".into(), endpoint: server.uri() }] };
-        assert_eq!(brave.run("q", 3).await.unwrap(), "Results from Brave Search:\n\n[1] B\nhttps://b.example\nd");
+        assert_eq!(brave.run("q", 3, None).await.unwrap(), "Results from Brave Search:\n\n[1] B\nhttps://b.example\nd");
         let tavily = WebSearch { backends: vec![Backend::Tavily { key: "tvly".into(), endpoint: server.uri() }] };
-        assert!(tavily.run("q", 3).await.unwrap().contains("[1] T\nhttps://t.example\nc"));
+        assert!(tavily.run("q", 3, None).await.unwrap().contains("[1] T\nhttps://t.example\nc"));
     }
 
     #[tokio::test]
     #[ignore = "talks to the real search engines"]
     async fn live_keyless_cascade() {
         let order: Vec<String> = ["duckduckgo", "mojeek", "bing"].map(String::from).into();
-        let out = WebSearch { backends: backends(&order, &Available::default()) }.run("rust programming language", 3).await;
+        let out = WebSearch { backends: backends(&order, &Available::default()) }.run("rust programming language", 3, Some(Fresh::Month)).await;
         println!("{out:?}");
         assert!(out.unwrap().contains("[1]"));
     }
