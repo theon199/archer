@@ -275,7 +275,7 @@ pub fn parse_parallel(text: &str) -> Result<Vec<Hit>, String> {
         .flatten()
         .map(|r| {
             let excerpts: Vec<&str> = r["excerpts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            let s = |k: &str| r[k].as_str().unwrap_or_default().trim().to_string();
+            let s = |k: &str| Some(r[k].as_str().unwrap_or_default().trim()).filter(|v| *v != "N/A").unwrap_or_default().to_string();
             Hit { title: s("title"), url: s("url"), snippet: cap(&excerpts.join(" … ")), date: Some(s("publish_date")).filter(|d| !d.is_empty()) }
         })
         .filter(|h| h.url.starts_with("http"))
@@ -286,7 +286,7 @@ pub fn parse_parallel(text: &str) -> Result<Vec<Hit>, String> {
 pub fn parse_exa(text: &str) -> Vec<Hit> {
     text.split("\n---\n")
         .filter_map(|block| {
-            let field = |k: &str| block.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+            let field = |k: &str| block.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v != "N/A");
             let body = ["Highlights:", "Text:"].iter().find_map(|k| block.split_once(k)).map(|(_, b)| b).unwrap_or_default();
             let date = field("Published:").map(|d| d.get(..10).unwrap_or(&d).to_string());
             Some(Hit { title: field("Title:").unwrap_or_default(), url: field("URL:")?, snippet: cap(body), date })
@@ -430,7 +430,9 @@ pub fn merge(lists: &[Vec<Hit>], max: usize) -> Vec<Hit> {
     let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
     for h in (0..longest).flat_map(|i| lists.iter().filter_map(move |l| l.get(i))) {
         let n = per_site.entry(site(&h.url)).or_default();
-        if *n < PER_SITE && seen.insert(h.url.trim_end_matches('/').to_lowercase().replacen("://www.", "://", 1)) {
+        // The same headline on the same site is the same page under another URL.
+        let same_title = !h.title.is_empty() && !seen.insert(format!("{}\n{}", site(&h.url), h.title.to_lowercase()));
+        if *n < PER_SITE && !same_title && seen.insert(h.url.trim_end_matches('/').to_lowercase().replacen("://www.", "://", 1)) {
             *n += 1;
             out.push(h.clone());
         }
@@ -555,7 +557,7 @@ mod tests {
     #[test]
     fn merge_takes_turns_dedupes_and_caps_each_site() {
         let a = vec![hit("https://wiki.org/1"), hit("https://wiki.org/2"), hit("https://wiki.org/3"), hit("https://news.com/a")];
-        let b = vec![hit("https://www.wiki.org/1/"), hit("https://ign.com/x")];
+        let b = vec![hit("https://www.wiki.org/1/"), hit("https://ign.com/x"), Hit { title: "https://ign.com/x".into(), ..hit("https://ign.com/x.x") }];
         let urls: Vec<_> = merge(&[a, b], 10).into_iter().map(|h| h.url).collect();
         assert_eq!(urls, ["https://wiki.org/1", "https://wiki.org/2", "https://ign.com/x", "https://news.com/a"]);
     }
@@ -600,7 +602,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": parallel.to_string()}]}})))
             .mount(&server)
             .await;
-        let exa = "Title: Patch 1.003\nURL: https://push.example/gta\nPublished: 2026-11-30T10:35:00.000Z\nAuthor: L\nHighlights:\n- Fixed a crash\n\n---\n\nTitle: Other\nURL: https://other.example/\nHighlights:\nx";
+        let exa = "Title: Patch 1.003\nURL: https://push.example/gta\nPublished: 2026-11-30T10:35:00.000Z\nAuthor: L\nHighlights:\n- Fixed a crash\n\n---\n\nTitle: N/A\nURL: https://other.example/\nPublished: N/A\nHighlights:\nx";
         let sse = format!("event: message\ndata: {}\n\n", json!({"result": {"content": [{"type": "text", "text": exa}]}}));
         Mock::given(method("POST")).and(wiremock::matchers::path("/e")).respond_with(ResponseTemplate::new(200).set_body_string(sse)).mount(&server).await;
         let s = WebSearch { backends: vec![Backend::Parallel { endpoint: format!("{}/p", server.uri()) }, Backend::Exa { endpoint: format!("{}/e", server.uri()) }] };
@@ -608,6 +610,7 @@ mod tests {
         assert!(out.starts_with("Results from Parallel + Exa:"), "{out}");
         assert!(out.contains("[1] GTA 6 update\nhttps://vgc.example/gta (2026-11-30)\nFixes 120 bugs. … Out now."), "{out}");
         assert!(out.contains("https://push.example/gta (2026-11-30)\n- Fixed a crash"), "{out}");
+        assert!(!out.contains("N/A"), "Exa's placeholders are dropped: {out}");
         assert_eq!(mcp_text(r#"{"result": {"isError": true, "content": [{"type": "text", "text": "quota"}]}}"#), Err("quota".into()));
     }
 
