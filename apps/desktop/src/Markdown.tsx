@@ -1,4 +1,5 @@
 import { openUrl } from '@tauri-apps/plugin-opener'
+import { Check, Copy } from 'lucide-react'
 import { memo, useRef, useState, type ComponentProps } from 'react'
 import ReactMarkdown from 'react-markdown'
 import rehypeHighlight from 'rehype-highlight'
@@ -20,8 +21,9 @@ function CodeBlock(props: ComponentProps<'pre'>) {
   return (
     <div className="code-block">
       <div className="code-head">
-        <span>{lang ?? 'text'}</span>
+        <span className="lang-badge">{lang ?? 'text'}</span>
         <button type="button" onClick={copy} aria-label="Copy code">
+          {copied ? <Check size={13} strokeWidth={1.5} /> : <Copy size={13} strokeWidth={1.5} />}
           {copied ? 'Copied' : 'Copy'}
         </button>
       </div>

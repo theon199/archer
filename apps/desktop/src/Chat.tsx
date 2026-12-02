@@ -1,3 +1,4 @@
+import { ArrowUp, Box, Camera, Check, ChevronRight, CircleSlash, Copy, GitBranch, Info, Loader2, RotateCcw, Square, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import * as api from './api.ts'
 import Markdown from './Markdown.tsx'
@@ -22,6 +23,8 @@ type Props = {
   onNewChat: (folder: string | null) => void
   /** `/model <name>` saved a new model. */
   onModelChange: (model: string) => void
+  /** The composer's model badge was clicked (opens the model switcher). */
+  onModelClick: () => void
   /** The opened conversation, when it already exists: kind and persona. */
   conversation: api.Conversation | null
   /** Persona names from Settings, and the default one ('' for none). */
@@ -502,10 +505,20 @@ export default function Chat(props: Props) {
   for (const t of turns) turnsByUser.set(t.user_message_id, [...(turnsByUser.get(t.user_message_id) ?? []), t])
   const thread: ReactNode[] = []
   let userId: number | null = null
+  const lastAssistant = messages.findLast((m) => m.role === 'assistant')
   messages.forEach((m, i) => {
     if (m.role === 'user') userId = m.id
     if (m.role !== 'tool') {
-      thread.push(<MessageView key={m.id} message={m} results={results} live={busy && isPending(m) && m === last} busy={busy} />)
+      thread.push(
+        <MessageView
+          key={m.id}
+          message={m}
+          results={results}
+          live={busy && isPending(m) && m === last}
+          busy={busy}
+          onRegenerate={canRegenerate && m === lastAssistant && last?.role !== 'user' ? regenerate : undefined}
+        />,
+      )
     }
     const next = messages[i + 1]
     if (!coding && userId !== null && (!next || next.role === 'user') && !(busy && !next)) {
@@ -566,7 +579,7 @@ export default function Chat(props: Props) {
         )}
         {git && (
           <span className="git-chip" title={`${git.dirty} changed file${git.dirty === 1 ? '' : 's'}${git.ahead || git.behind ? `, ${git.ahead} ahead, ${git.behind} behind` : ''}`}>
-            <span aria-hidden>⎇</span> {git.branch ?? 'detached'}
+            <GitBranch size={12} strokeWidth={1.5} aria-hidden /> {git.branch ?? 'detached'}
             {git.dirty > 0 && <span className="git-dirty">{git.dirty} changed</span>}
           </span>
         )}
@@ -620,6 +633,7 @@ export default function Chat(props: Props) {
         <div className="coding-note small-text">{codingInfo.docker_note} Until then, each command waits for your approval.</div>
       )}
       <div className="chat-body">
+      <div className={`chat-main ${messages.length === 0 ? 'empty' : ''}`}>
       <div
         className="messages"
         ref={scroller}
@@ -632,7 +646,15 @@ export default function Chat(props: Props) {
           {messages.length === 0 && !error && (
             <div className="welcome">
               <h1>What are we working on?</h1>
-              <p className="muted">{model ? `Talking to ${model}` : 'Choose a model in Settings to start.'}</p>
+              <p className="muted">
+                {model ? (
+                  <>
+                    Talking to <span className="mono">{model}</span>
+                  </>
+                ) : (
+                  'Set a model in Settings to start.'
+                )}
+              </p>
             </div>
           )}
           {thread}
@@ -657,10 +679,16 @@ export default function Chat(props: Props) {
               <QuestionCard key={p.id} question={p.question} onAnswer={(v) => answer(p.id, v)} />
             ),
           )}
-          {busy && !streamingText && prompts.length === 0 && <span className="typing" aria-label="Working" />}
+          {busy && !streamingText && prompts.length === 0 && (
+            <span className="typing" role="status" aria-label="Working">
+              <i />
+              <i />
+              <i />
+            </span>
+          )}
           {notice && (
             <div className="turn-notice" role="status">
-              {notice}
+              <Info size={13} strokeWidth={1.5} aria-hidden /> {notice}
             </div>
           )}
           {error && (
@@ -668,28 +696,16 @@ export default function Chat(props: Props) {
               <span>{error}</span>
             </div>
           )}
-          {canRegenerate && (
+          {canRegenerate && last.role === 'user' && (
             <div className="turn-actions">
               <button className="btn ghost small-btn" onClick={regenerate}>
-                {last.role === 'user' ? 'Retry' : 'Regenerate'}
+                <RotateCcw size={13} strokeWidth={1.5} /> Retry
               </button>
             </div>
           )}
         </div>
       </div>
-      {coding && (
-        <aside className="changes-panel" aria-label="Files changed">
-          <div className="changes-title">Files changed</div>
-          {changedTurns.length === 0 && (
-            <p className="muted small-text">Edits from each turn show here, with a one-click roll back.</p>
-          )}
-          {changedTurns.map((t) => (
-            <FilesChanged key={t.id} turn={t} busy={busy} onRollback={() => void rollback(t.id)} />
-          ))}
-        </aside>
-      )}
-      </div>
-
+      <div className="composer-dock">
       {todos.length > 0 && <TodoList items={todos} />}
       <form
         className="composer"
@@ -748,7 +764,7 @@ export default function Chat(props: Props) {
                 <span key={r} className="chip ref">
                   @{r}
                   <button type="button" aria-label={`Remove @${r}`} onClick={() => setDraft((d) => removeRef(d, r))}>
-                    ✕
+                    <X size={11} strokeWidth={1.5} />
                   </button>
                 </span>
               ))}
@@ -779,39 +795,63 @@ export default function Chat(props: Props) {
             onSelect={(e) => complete.onCaret(e.currentTarget)}
             onBlur={complete.close}
             onKeyDown={onKeyDown}
-            placeholder={model ? 'Message Archer… (@ to attach, / for commands, paste or drop images)' : 'Set a model in Settings first'}
+            placeholder={model ? 'Message Archer (@ to attach, / for commands)' : 'Set a model in Settings first'}
             rows={1}
             autoFocus
             aria-label="Message"
           />
         </div>
-        {kind !== 'subagent' && (
-          <VoiceButton onTranscript={(t) => void send(t)} busy={busy} armed={armed} onArmedHandled={() => setArmed(false)} />
-        )}
-        <button
-          type="button"
-          className="btn ghost"
-          disabled={capturing || busy}
-          onClick={(e) => void capture(e.shiftKey)}
-          title="Capture the screen and attach it. Shift-click to pick a window."
-          aria-label="Capture screen"
-        >
-          {capturing ? 'Capturing…' : 'Capture'}
-        </button>
-        {busy ? (
+        <div className="composer-bar">
+          <button type="button" className="model-badge" onClick={props.onModelClick} title="Switch model">
+            <Box size={12} strokeWidth={1.5} aria-hidden />
+            <span>{model || 'No model'}</span>
+          </button>
+          <span className="spacer" />
           <button
             type="button"
-            className="btn"
-            onClick={() => (requestId ? api.stopGeneration(requestId) : self && api.subagentStop(self.id))}
+            className="icon-btn"
+            disabled={capturing || busy}
+            onClick={(e) => void capture(e.shiftKey)}
+            title="Capture the screen and attach it. Shift-click to pick a window."
+            aria-label={capturing ? 'Capturing screen' : 'Capture screen'}
           >
-            Stop
+            {capturing ? <Loader2 size={16} strokeWidth={1.5} className="animate-spin" /> : <Camera size={16} strokeWidth={1.5} />}
           </button>
-        ) : (
-          <button type="submit" className="btn primary" disabled={(!draft.trim() && images.length === 0) || !model}>
-            Send
-          </button>
-        )}
+          {kind !== 'subagent' && (
+            <VoiceButton onTranscript={(t) => void send(t)} busy={busy} armed={armed} onArmedHandled={() => setArmed(false)} />
+          )}
+          {busy ? (
+            <button
+              type="button"
+              className="send-btn stop"
+              aria-label="Stop"
+              title="Stop"
+              onClick={() => (requestId ? api.stopGeneration(requestId) : self && api.subagentStop(self.id))}
+            >
+              <Square size={12} strokeWidth={0} fill="currentColor" />
+            </button>
+          ) : (
+            <button type="submit" className="send-btn" aria-label="Send" title="Send (Enter)" disabled={(!draft.trim() && images.length === 0) || !model}>
+              <ArrowUp size={17} strokeWidth={2} />
+            </button>
+          )}
+        </div>
       </form>
+      </div>
+      </div>
+      {coding && (
+        <aside className="changes-panel" aria-label="Files changed">
+          <div className="changes-title">Files changed</div>
+          {changedTurns.length === 0 && (
+            <p className="muted small-text">Edits from each turn show here, with a one-click roll back.</p>
+          )}
+          {changedTurns.map((t) => (
+            <FilesChanged key={t.id} turn={t} busy={busy} onRollback={() => void rollback(t.id)} />
+          ))}
+        </aside>
+      )}
+      </div>
+
       {diff !== null && (
         <Panel title="Uncommitted changes" wide onClose={() => setDiff(null)}>
           <div className="panel-body">
@@ -922,6 +962,8 @@ function MessageView(props: {
   /** This is the message currently streaming. */
   live: boolean
   busy: boolean
+  /** Set on the latest reply when it can be regenerated. */
+  onRegenerate?: () => void
 }) {
   const { message: m, results, live, busy } = props
   if (m.role === 'user') {
@@ -953,40 +995,81 @@ function MessageView(props: {
     )
   }
   const thinking = live && !m.content && m.tool_calls.length === 0
+  const tools = m.tool_calls.length > 0 && (
+    <div className="tool-calls">
+      {m.tool_calls.map((c) => {
+        const result = results.get(`${m.id}:${c.id}`)
+        return <ToolCallView key={c.id} call={c} result={result} running={busy && !result} />
+      })}
+    </div>
+  )
+  // Tool-only rounds sit as bare pills under the previous reply instead of starting a new bubble.
+  if (!m.content && !m.reasoning) return <div className="msg assistant tools-only">{tools}</div>
   return (
-    // Tool-only rounds tuck under the previous message instead of starting a new block.
-    <div className={`msg assistant ${m.content || m.reasoning ? '' : 'tools-only'}`}>
-      {m.reasoning && (
-        <details className="reasoning" open={thinking}>
-          <summary>{thinking ? 'Thinking…' : 'Thoughts'}</summary>
-          <div className="reasoning-body">{m.reasoning}</div>
-        </details>
-      )}
-      {m.content && <Markdown text={m.content} />}
-      {m.tool_calls.length > 0 && (
-        <div className="tool-calls">
-          {m.tool_calls.map((c) => {
-            const result = results.get(`${m.id}:${c.id}`)
-            return <ToolCallView key={c.id} call={c} result={result} running={busy && !result} />
-          })}
-        </div>
+    <div className="msg assistant">
+      <div className="ai-bubble">
+        {m.reasoning && (
+          <details className="reasoning" open={thinking}>
+            <summary>
+              <ChevronRight size={13} strokeWidth={1.5} aria-hidden />
+              {thinking ? 'Thinking…' : 'Thoughts'}
+            </summary>
+            <div className="reasoning-body">{m.reasoning}</div>
+          </details>
+        )}
+        {m.content && <Markdown text={m.content} />}
+        {tools}
+      </div>
+      {m.content && !live && <MessageActions text={m.content} onRegenerate={props.onRegenerate} />}
+    </div>
+  )
+}
+
+/** Copy and regenerate, revealed on hover. */
+function MessageActions({ text, onRegenerate }: { text: string; onRegenerate?: () => void }) {
+  const [copied, setCopied] = useState(false)
+  async function copy() {
+    await navigator.clipboard.writeText(text)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1200)
+  }
+  return (
+    <div className="msg-actions">
+      <button type="button" className="icon-btn" onClick={() => void copy()} aria-label={copied ? 'Copied' : 'Copy reply'} title={copied ? 'Copied' : 'Copy'}>
+        {copied ? <Check size={14} strokeWidth={1.5} /> : <Copy size={14} strokeWidth={1.5} />}
+      </button>
+      {onRegenerate && (
+        <button type="button" className="icon-btn" onClick={onRegenerate} aria-label="Regenerate reply" title="Regenerate">
+          <RotateCcw size={14} strokeWidth={1.5} />
+        </button>
       )}
     </div>
   )
 }
 
+const TOOL_ICONS = { running: Loader2, failed: X, done: Check, stopped: CircleSlash }
+
 function ToolCallView({ call, result, running }: { call: api.ToolCall; result?: api.StoredMessage; running: boolean }) {
   const { label, subject } = api.describeCall(call)
   const failed = result ? api.isToolError(result) : false
   const state = running ? 'running' : failed ? 'failed' : result ? 'done' : 'stopped'
+  const Icon = TOOL_ICONS[state]
 
   return (
     <details className={`tool-call ${state}`}>
       <summary>
-        <span className="tool-dot" aria-hidden />
+        <Icon size={13} strokeWidth={2} className="tool-icon" aria-label={state} />
         <span className="tool-label">{running ? `${label}…` : label}</span>
-        {subject && <span className="tool-subject">{subject}</span>}
+        {subject && (
+          <>
+            <span className="tool-sep" aria-hidden>
+              ·
+            </span>
+            <span className="tool-subject">{subject}</span>
+          </>
+        )}
         {failed && <span className="tool-flag">failed</span>}
+        <ChevronRight size={12} strokeWidth={1.5} className="tool-chevron" aria-hidden />
       </summary>
       <div className="tool-body">
         <div className="tool-section">Arguments</div>

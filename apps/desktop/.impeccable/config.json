@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "src/index.css"
+        ],
+        "createdAt": "2026-12-02T08:30:31.409Z",
+        "reason": "Claude decided: L397 is the Markdown blockquote quote rule, a 2px neutral grey (--border-bright) line on quoted text, the standard convention for blockquotes, not a colored card accent"
+      }
+    ]
+  }
+}

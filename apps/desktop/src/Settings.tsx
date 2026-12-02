@@ -1,8 +1,10 @@
 import { invoke } from '@tauri-apps/api/core'
 import { open as pickFolder } from '@tauri-apps/plugin-dialog'
 import { type FormEvent, useEffect, useState } from 'react'
+import { Activity, Bot, Globe, Loader2, Mic, Palette, Plug, ScanEye, ShieldCheck, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import * as api from './api.ts'
-import Panel from './Panel.tsx'
+import Panel, { CloseButton } from './Panel.tsx'
+import { FONT_SIZES, type Prefs } from './prefs.ts'
 
 type McpServers = Record<string, { command: string; args?: string[]; env?: Record<string, string>; disabled?: boolean }>
 
@@ -83,16 +85,36 @@ type ConnectionReport = { models: string[]; model_found: boolean | null }
 type TestState =
   | { kind: 'idle' }
   | { kind: 'testing' }
-  | { kind: 'ok'; report: ConnectionReport }
+  | { kind: 'ok'; report: ConnectionReport; ms: number }
   | { kind: 'error'; message: string }
 
-type Props = { initial: SettingsView; onSaved: (s: SettingsView) => void; onClose: () => void }
+type Props = {
+  initial: SettingsView
+  /** Appearance: applied and saved as soon as it changes, apart from Save. */
+  prefs: Prefs
+  onPrefs: (p: Prefs) => void
+  onSaved: (s: SettingsView) => void
+  onClose: () => void
+}
+
+type Tab = 'connection' | 'appearance' | 'profile' | 'tools' | 'search' | 'vision' | 'voice' | 'advanced'
+const TABS: [Tab, string, LucideIcon][] = [
+  ['connection', 'Connection', Plug],
+  ['appearance', 'Appearance', Palette],
+  ['profile', 'Profile', Bot],
+  ['tools', 'Tools & access', ShieldCheck],
+  ['search', 'Search', Globe],
+  ['vision', 'Vision & browser', ScanEye],
+  ['voice', 'Voice', Mic],
+  ['advanced', 'Advanced', SlidersHorizontal],
+]
 
 const MCP_EXAMPLE = `{
   "time": { "command": "uvx", "args": ["mcp-server-time"] }
 }`
 
-export default function Settings({ initial, onSaved, onClose }: Props) {
+export default function Settings({ initial, prefs, onPrefs, onSaved, onClose }: Props) {
+  const [tab, setTab] = useState<Tab>('connection')
   const [baseUrl, setBaseUrl] = useState(initial.base_url)
   const [model, setModel] = useState(initial.model)
   // Keys: null = leave the stored key alone; '' = remove it; text = replace it.
@@ -207,8 +229,10 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
 
   async function runTest() {
     setTest({ kind: 'testing' })
+    const t0 = performance.now()
     try {
-      setTest({ kind: 'ok', report: await invoke<ConnectionReport>('test_connection', { input: input() }) })
+      const report = await invoke<ConnectionReport>('test_connection', { input: input() })
+      setTest({ kind: 'ok', report, ms: Math.round(performance.now() - t0) })
     } catch (e) {
       setTest({ kind: 'error', message: String(e) })
     }
@@ -222,6 +246,7 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
       payload = input()
     } catch (err) {
       setSaveError(`MCP servers: ${err instanceof Error ? err.message : String(err)}`)
+      setTab('advanced')
       return
     }
     setSaving(true)
@@ -235,302 +260,373 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
   }
 
   const models = test.kind === 'ok' ? test.report.models : []
+  const current = TABS.find((t) => t[0] === tab)!
 
   return (
-    <Panel title="Settings" onClose={onClose}>
-      <form onSubmit={save}>
-        <section className="fields">
-          <label className="field">
-            <span>Base URL</span>
-            <input
-              value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
-              placeholder="http://dgx:8080/v1"
-              spellCheck={false}
-              autoFocus
-            />
-            <small>OpenAI-compatible endpoint, including the /v1 prefix.</small>
-          </label>
-
-          <SecretField
-            label="API key"
-            value={apiKey}
-            onChange={setApiKey}
-            stored={initial.has_api_key}
-            hint="Stored in your OS keychain, never in a file."
-          />
-
-          <label className="field">
-            <span>Model</span>
-            <input
-              value={model}
-              onChange={(e) => setModel(e.target.value)}
-              list="model-options"
-              placeholder={models.length ? 'Pick or type a model id' : 'e.g. qwen3.8-27b'}
-              spellCheck={false}
-            />
-            <datalist id="model-options">
-              {models.map((m) => (
-                <option key={m} value={m} />
-              ))}
-            </datalist>
-            <small>Run Test Connection to load the server's models.</small>
-          </label>
-
-          <FallbackList
-            items={fallbacks}
-            onChange={setFallbacks}
-            keys={fallbackKeys}
-            onKeys={setFallbackKeys}
-            stored={initial.fallback_keys}
-            presets={initial.cloud_presets}
-          />
-
-          <label className="field">
-            <span>About me</span>
-            <textarea
-              className="code-input prose-input"
-              value={aboutMe}
-              onChange={(e) => setAboutMe(e.target.value)}
-              placeholder="Your name, what you work on, how you like answers."
-              rows={3}
-            />
-            <small>Always included in the system prompt.</small>
-          </label>
-
-          <PersonaList items={personas} onChange={setPersonas} defaultName={defaultPersona} onDefault={setDefaultPersona} />
-          <small className="muted small-text">
-            {initial.has_persona_file ? 'Also loading' : 'Optional: put a'} <code>PERSONA.md</code> in {initial.persona_file.replace(/[\\/]PERSONA\.md$/, '')}
-            {initial.has_persona_file ? ' into every chat.' : ' to add it to every chat.'}
-          </small>
-        </section>
-
-        <section className="fields tools-section">
-          <div className="field">
-            <span>Tools</span>
-            {initial.tool_groups.map(([id, label]) => (
-              <label key={id} className="toggle">
-                <input type="checkbox" checked={enabledTools.includes(id)} onChange={(e) => toggleTool(id, e.target.checked)} />
-                {label}
-              </label>
-            ))}
-          </div>
-
-          <FolderList
-            label="Approved folders"
-            empty="None yet. The model can only read files inside folders you add here."
-            folders={folders}
-            onChange={setFolders}
-            onAdd={() => pick(folders, setFolders, 'Approve a folder for Archer to read')}
-            hint={`Notes are saved as Markdown in ${initial.notes_dir}`}
-          />
-
-          <FolderList
-            label="Writable folders"
-            empty="None yet. The model can't change any files."
-            folders={writable}
-            onChange={setWritable}
-            onAdd={() => pick(writable, setWritable, 'Let Archer edit files in a folder')}
-            hint="The model can create and edit files only here, and asks you before each write. Writable folders are also readable."
-          />
-
-          <div className="field">
-            <span>Allowed commands</span>
-            {allowed.length > 0 && (
-              <ul className="folder-list">
-                {allowed.map((r, i) => (
-                  <li key={`${r.prefix}-${r.folder}-${i}`}>
-                    <span title={r.folder ?? 'any folder'}>
-                      <code>{r.prefix}</code> <span className="muted">in {r.folder ?? 'any folder'}</span>
-                    </span>
-                    <button type="button" className="btn ghost small-btn" onClick={() => setAllowed(allowed.filter((_, j) => j !== i))}>
-                      Remove
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <div className="row">
-              <input
-                value={newPrefix}
-                onChange={(e) => setNewPrefix(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault()
-                    addPrefix()
-                  }
-                }}
-                placeholder="e.g. cargo test"
-                spellCheck={false}
-              />
-              <button type="button" className="btn" onClick={addPrefix} disabled={!newPrefix.trim()}>
-                Add
-              </button>
-            </div>
-            <small>
-              Commands starting with one of these run without asking. Commands that chain or redirect (<code>;</code>{' '}
-              <code>|</code> <code>&amp;</code> <code>&gt;</code> <code>$</code>) always ask.
-            </small>
-          </div>
-
-          <label className="field">
-            <span>Blocked commands</span>
-            <textarea
-              className="code-input"
-              value={deniedText}
-              onChange={(e) => setDeniedText(e.target.value)}
-              spellCheck={false}
-              rows={Math.min(10, Math.max(3, deniedText.split('\n').length + 1))}
-            />
-            <small>
-              One pattern per line, always refused. Matched on whole words anywhere in the command; <code>*</code> matches
-              anything.
-            </small>
-          </label>
-
-          <SearchBackends all={initial.search_backend_list} order={searchOrder} onChange={setSearchOrder} />
-          <label className="field">
-            <span>SearXNG URL (optional)</span>
-            <input value={searxng} onChange={(e) => setSearxng(e.target.value)} placeholder="http://nas:8888" spellCheck={false} />
-            <small>Your own SearXNG instance with JSON output turned on (search.formats includes json). The most reliable free option.</small>
-          </label>
-          <SecretField
-            label="Brave Search API key (optional)"
-            value={braveKey}
-            onChange={setBraveKey}
-            stored={initial.has_brave_key}
-            hint="From api-dashboard.search.brave.com. Used when the Brave backend is on."
-          />
-          <SecretField
-            label="Tavily API key (optional)"
-            value={tavilyKey}
-            onChange={setTavilyKey}
-            stored={initial.has_tavily_key}
-            hint="From tavily.com. Used when the Tavily backend is on."
-          />
-
-          <div className="field">
-            <span>Images and vision</span>
-            <label className="toggle">
-              <input type="checkbox" checked={vision} onChange={(e) => setVision(e.target.checked)} />
-              Model accepts images
-            </label>
-            <small>
-              Turn on when the main model can see images (for example a Qwen-VL or Llama Vision model). Pasted images and screen
-              captures are then sent to it. When it is off, images are only accepted if a vision endpoint is set below.
-            </small>
-          </div>
-          <label className="field">
-            <span>Vision endpoint (optional)</span>
-            <input value={visionUrl} onChange={(e) => setVisionUrl(e.target.value)} placeholder="http://dgx:8081/v1" spellCheck={false} />
-            <small>A separate OpenAI-compatible server for the vision_analyze tool. Empty uses the main model.</small>
-          </label>
-          {visionUrl.trim() !== '' && (
-            <>
+    <Panel title="Settings" onClose={onClose} className="settings" bare>
+      <nav className="settings-rail" aria-label="Settings sections">
+        <h2>Settings</h2>
+        {TABS.map(([id, label, Icon]) => (
+          <button key={id} type="button" className="rail-item" aria-current={tab === id ? 'page' : undefined} onClick={() => setTab(id)}>
+            <Icon size={15} strokeWidth={1.5} aria-hidden /> {label}
+          </button>
+        ))}
+      </nav>
+      <form className="settings-main" onSubmit={save}>
+        <header className="panel-head">
+          <h2>{current[1]}</h2>
+          <CloseButton label="Settings" onClose={onClose} />
+        </header>
+        <div className="settings-scroll">
+          {tab === 'connection' && (
+            <section className="fields">
               <label className="field">
-                <span>Vision model</span>
-                <input value={visionModel} onChange={(e) => setVisionModel(e.target.value)} placeholder={model || 'model name'} spellCheck={false} />
+                <span>Base URL</span>
+                <input
+                  className="mono"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="http://dgx:8080/v1"
+                  spellCheck={false}
+                  autoFocus
+                />
+                <small>OpenAI-compatible endpoint, including the /v1 prefix.</small>
+              </label>
+
+              <SecretField
+                label="API key"
+                value={apiKey}
+                onChange={setApiKey}
+                stored={initial.has_api_key}
+                hint="Optional. Stored in your OS keychain, never in a file."
+              />
+
+              <label className="field">
+                <span>Model ID</span>
+                <input
+                  className="mono"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  list="model-options"
+                  placeholder={models.length ? 'Pick or type a model id' : 'e.g. qwen3.8-27b'}
+                  spellCheck={false}
+                />
+                <datalist id="model-options">
+                  {models.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+                <small>Test the connection to load the server's models.</small>
+              </label>
+
+              <div className="conn-test">
+                <button type="button" className="btn" onClick={runTest} disabled={test.kind === 'testing'}>
+                  {test.kind === 'testing' ? <Loader2 size={14} strokeWidth={1.5} className="animate-spin" /> : <Activity size={14} strokeWidth={1.5} />}
+                  {test.kind === 'testing' ? 'Testing…' : 'Test connection'}
+                </button>
+                <TestResult state={test} model={model.trim()} />
+              </div>
+
+              <FallbackList
+                items={fallbacks}
+                onChange={setFallbacks}
+                keys={fallbackKeys}
+                onKeys={setFallbackKeys}
+                stored={initial.fallback_keys}
+                presets={initial.cloud_presets}
+              />
+            </section>
+          )}
+
+          {tab === 'appearance' && (
+            <section className="fields">
+              <div className="field">
+                <span>Sidebar on start</span>
+                <div className="seg" role="group" aria-label="Sidebar on start">
+                  {([true, false] as const).map((open) => (
+                    <button key={String(open)} type="button" aria-pressed={prefs.sidebarOpen === open} onClick={() => onPrefs({ ...prefs, sidebarOpen: open })}>
+                      {open ? 'Open' : 'Collapsed'}
+                    </button>
+                  ))}
+                </div>
+                <small>Toggle it any time with ⌘B.</small>
+              </div>
+              <div className="field">
+                <span>Chat text size</span>
+                <div className="seg" role="group" aria-label="Chat text size">
+                  {FONT_SIZES.map((size) => (
+                    <button key={size} type="button" aria-pressed={prefs.fontSize === size} onClick={() => onPrefs({ ...prefs, fontSize: size })}>
+                      {size}px
+                    </button>
+                  ))}
+                </div>
+                <small>Applies right away. Appearance is saved on this computer, separate from the settings file.</small>
+              </div>
+            </section>
+          )}
+
+          {tab === 'profile' && (
+            <section className="fields">
+              <label className="field">
+                <span>About me</span>
+                <textarea
+                  className="code-input prose-input"
+                  value={aboutMe}
+                  onChange={(e) => setAboutMe(e.target.value)}
+                  placeholder="Your name, what you work on, how you like answers."
+                  rows={3}
+                />
+                <small>Always included in the system prompt.</small>
+              </label>
+
+              <PersonaList items={personas} onChange={setPersonas} defaultName={defaultPersona} onDefault={setDefaultPersona} />
+              <small>
+                {initial.has_persona_file ? 'Also loading' : 'Optional: put a'} <code>PERSONA.md</code> in {initial.persona_file.replace(/[\\/]PERSONA\.md$/, '')}
+                {initial.has_persona_file ? ' into every chat.' : ' to add it to every chat.'}
+              </small>
+            </section>
+          )}
+
+          {tab === 'tools' && (
+            <section className="fields">
+              <div className="field">
+                <span>Tools</span>
+                {initial.tool_groups.map(([id, label]) => (
+                  <label key={id} className="toggle">
+                    <input type="checkbox" checked={enabledTools.includes(id)} onChange={(e) => toggleTool(id, e.target.checked)} />
+                    {label}
+                  </label>
+                ))}
+              </div>
+
+              <FolderList
+                label="Approved folders"
+                empty="None yet. The model can only read files inside folders you add here."
+                folders={folders}
+                onChange={setFolders}
+                onAdd={() => pick(folders, setFolders, 'Approve a folder for Archer to read')}
+                hint={`Notes are saved as Markdown in ${initial.notes_dir}`}
+              />
+
+              <FolderList
+                label="Writable folders"
+                empty="None yet. The model can't change any files."
+                folders={writable}
+                onChange={setWritable}
+                onAdd={() => pick(writable, setWritable, 'Let Archer edit files in a folder')}
+                hint="The model can create and edit files only here, and asks you before each write. Writable folders are also readable."
+              />
+
+              <div className="field">
+                <span>Allowed commands</span>
+                {allowed.length > 0 && (
+                  <ul className="folder-list">
+                    {allowed.map((r, i) => (
+                      <li key={`${r.prefix}-${r.folder}-${i}`}>
+                        <span title={r.folder ?? 'any folder'}>
+                          <code>{r.prefix}</code> <span className="muted">in {r.folder ?? 'any folder'}</span>
+                        </span>
+                        <button type="button" className="btn ghost small-btn" onClick={() => setAllowed(allowed.filter((_, j) => j !== i))}>
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="row">
+                  <input
+                    value={newPrefix}
+                    onChange={(e) => setNewPrefix(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        addPrefix()
+                      }
+                    }}
+                    placeholder="e.g. cargo test"
+                    spellCheck={false}
+                  />
+                  <button type="button" className="btn" onClick={addPrefix} disabled={!newPrefix.trim()}>
+                    Add
+                  </button>
+                </div>
+                <small>
+                  Commands starting with one of these run without asking. Commands that chain or redirect (<code>;</code>{' '}
+                  <code>|</code> <code>&amp;</code> <code>&gt;</code> <code>$</code>) always ask.
+                </small>
+              </div>
+
+              <label className="field">
+                <span>Blocked commands</span>
+                <textarea
+                  className="code-input"
+                  value={deniedText}
+                  onChange={(e) => setDeniedText(e.target.value)}
+                  spellCheck={false}
+                  rows={Math.min(10, Math.max(3, deniedText.split('\n').length + 1))}
+                />
+                <small>
+                  One pattern per line, always refused. Matched on whole words anywhere in the command; <code>*</code> matches
+                  anything.
+                </small>
+              </label>
+
+              <div className="field">
+                <span>Desktop control</span>
+                <small>
+                  Turn on "Control the mouse, keyboard and apps" above to let the model click, type and switch apps. Every action
+                  asks first unless you choose Allow for this chat, and it never types into password fields.
+                </small>
+                {perms && perms.accessibility !== null && (
+                  <div className="perm-list">
+                    <PermissionRow label="Accessibility" granted={perms.accessibility} onOpen={() => void api.openPrivacyPane('accessibility')} />
+                    <PermissionRow label="Screen Recording" granted={perms.screen_recording} onOpen={() => void api.openPrivacyPane('screen')} />
+                  </div>
+                )}
+              </div>
+
+              <label className="field">
+                <span>Coding mode sandbox image</span>
+                <input className="mono" value={extras.docker_image} onChange={(e) => setExtra('docker_image', e.target.value)} spellCheck={false} />
+                <small>
+                  {coding?.sandboxed
+                    ? 'Docker is running: in coding mode, commands in the project run in this image with only the project folder mounted. '
+                    : `${coding?.docker_note ?? 'Checking Docker…'} Without it, coding mode still works but each command asks first. `}
+                  The default image is large (several GB, pulled on first use); smaller ones like rust:1, node:22 or python:3.12 work too.
+                </small>
+              </label>
+            </section>
+          )}
+
+          {tab === 'search' && (
+            <section className="fields">
+              <SearchBackends all={initial.search_backend_list} order={searchOrder} onChange={setSearchOrder} />
+              <label className="field">
+                <span>SearXNG URL (optional)</span>
+                <input className="mono" value={searxng} onChange={(e) => setSearxng(e.target.value)} placeholder="http://nas:8888" spellCheck={false} />
+                <small>Your own SearXNG instance with JSON output turned on (search.formats includes json). The most reliable free option.</small>
               </label>
               <SecretField
-                label="Vision endpoint API key"
-                value={visionKey}
-                onChange={setVisionKey}
-                stored={initial.has_vision_key}
-                hint="Leave empty if the server needs no key."
+                label="Brave Search API key (optional)"
+                value={braveKey}
+                onChange={setBraveKey}
+                stored={initial.has_brave_key}
+                hint="From api-dashboard.search.brave.com. Used when the Brave backend is on."
               />
-            </>
+              <SecretField
+                label="Tavily API key (optional)"
+                value={tavilyKey}
+                onChange={setTavilyKey}
+                stored={initial.has_tavily_key}
+                hint="From tavily.com. Used when the Tavily backend is on."
+              />
+              <SecretField
+                label="xAI API key (X search)"
+                value={xaiKey}
+                onChange={setXaiKey}
+                stored={initial.has_xai_key}
+                hint="Optional. Adds an x_search tool (with the web tools) that searches posts on X. Get a key at console.x.ai."
+              />
+              {(initial.has_xai_key || (xaiKey ?? '') !== '') && (
+                <label className="field">
+                  <span>X search model</span>
+                  <input className="mono" value={extras.x_search_model} onChange={(e) => setExtra('x_search_model', e.target.value)} spellCheck={false} />
+                </label>
+              )}
+            </section>
           )}
 
-          <label className="field">
-            <span>Browser DevTools URL (optional)</span>
-            <input value={cdpUrl} onChange={(e) => setCdpUrl(e.target.value)} placeholder="http://127.0.0.1:9222" spellCheck={false} />
-            <small>
-              Attach the browser tools to a browser you started with <code>--remote-debugging-port</code>. Empty launches an installed
-              Chrome, Chromium, Brave or Edge with its own Archer profile.
-            </small>
-          </label>
-          <label className="field">
-            <span>Browser program (optional)</span>
-            <input value={browserPath} onChange={(e) => setBrowserPath(e.target.value)} placeholder="Found automatically" spellCheck={false} />
-          </label>
-
-          <VoiceFields
-            extras={extras}
-            set={setExtra}
-            speechKey={speechKey}
-            onSpeechKey={setSpeechKey}
-            hasSpeechKey={initial.has_speech_key}
-            mac={perms?.accessibility !== null && perms !== null}
-          />
-
-          <SecretField
-            label="xAI API key (X search)"
-            value={xaiKey}
-            onChange={setXaiKey}
-            stored={initial.has_xai_key}
-            hint="Optional. Adds an x_search tool (with the web tools) that searches posts on X. Get a key at console.x.ai."
-          />
-          {(initial.has_xai_key || (xaiKey ?? '') !== '') && (
-            <label className="field">
-              <span>X search model</span>
-              <input value={extras.x_search_model} onChange={(e) => setExtra('x_search_model', e.target.value)} spellCheck={false} />
-            </label>
-          )}
-
-          <div className="field">
-            <span>Desktop control</span>
-            <small>
-              Turn on "Control the mouse, keyboard and apps" under Tools to let the model click, type and switch apps. Every action
-              asks first unless you choose Allow for this chat, and it never types into password fields.
-            </small>
-            {perms && perms.accessibility !== null && (
-              <div className="perm-list">
-                <PermissionRow label="Accessibility" granted={perms.accessibility} onOpen={() => void api.openPrivacyPane('accessibility')} />
-                <PermissionRow label="Screen Recording" granted={perms.screen_recording} onOpen={() => void api.openPrivacyPane('screen')} />
+          {tab === 'vision' && (
+            <section className="fields">
+              <div className="field">
+                <span>Images and vision</span>
+                <label className="toggle">
+                  <input type="checkbox" checked={vision} onChange={(e) => setVision(e.target.checked)} />
+                  Model accepts images
+                </label>
+                <small>
+                  Turn on when the main model can see images (for example a Qwen-VL or Llama Vision model). Pasted images and screen
+                  captures are then sent to it. When it is off, images are only accepted if a vision endpoint is set below.
+                </small>
               </div>
-            )}
-          </div>
+              <label className="field">
+                <span>Vision endpoint (optional)</span>
+                <input className="mono" value={visionUrl} onChange={(e) => setVisionUrl(e.target.value)} placeholder="http://dgx:8081/v1" spellCheck={false} />
+                <small>A separate OpenAI-compatible server for the vision_analyze tool. Empty uses the main model.</small>
+              </label>
+              {visionUrl.trim() !== '' && (
+                <>
+                  <label className="field">
+                    <span>Vision model</span>
+                    <input className="mono" value={visionModel} onChange={(e) => setVisionModel(e.target.value)} placeholder={model || 'model name'} spellCheck={false} />
+                  </label>
+                  <SecretField
+                    label="Vision endpoint API key"
+                    value={visionKey}
+                    onChange={setVisionKey}
+                    stored={initial.has_vision_key}
+                    hint="Leave empty if the server needs no key."
+                  />
+                </>
+              )}
+              <label className="field">
+                <span>Browser DevTools URL (optional)</span>
+                <input className="mono" value={cdpUrl} onChange={(e) => setCdpUrl(e.target.value)} placeholder="http://127.0.0.1:9222" spellCheck={false} />
+                <small>
+                  Attach the browser tools to a browser you started with <code>--remote-debugging-port</code>. Empty launches an installed
+                  Chrome, Chromium, Brave or Edge with its own Archer profile.
+                </small>
+              </label>
+              <label className="field">
+                <span>Browser program (optional)</span>
+                <input className="mono" value={browserPath} onChange={(e) => setBrowserPath(e.target.value)} placeholder="Found automatically" spellCheck={false} />
+              </label>
+            </section>
+          )}
 
-          <label className="field">
-            <span>Coding mode sandbox image</span>
-            <input value={extras.docker_image} onChange={(e) => setExtra('docker_image', e.target.value)} spellCheck={false} />
-            <small>
-              {coding?.sandboxed
-                ? 'Docker is running: in coding mode, commands in the project run in this image with only the project folder mounted. '
-                : `${coding?.docker_note ?? 'Checking Docker…'} Without it, coding mode still works but each command asks first. `}
-              The default image is large (several GB, pulled on first use); smaller ones like rust:1, node:22 or python:3.12 work too.
-            </small>
-          </label>
+          {tab === 'voice' && (
+            <section className="fields">
+              <VoiceFields
+                extras={extras}
+                set={setExtra}
+                speechKey={speechKey}
+                onSpeechKey={setSpeechKey}
+                hasSpeechKey={initial.has_speech_key}
+                mac={perms?.accessibility !== null && perms !== null}
+              />
+            </section>
+          )}
 
-          <HookList items={hooks} onChange={setHooks} events={initial.hook_events} />
-
-          <label className="field">
-            <span>MCP servers</span>
-            <textarea
-              className="code-input"
-              value={mcpText}
-              onChange={(e) => setMcpText(e.target.value)}
-              placeholder={MCP_EXAMPLE}
-              spellCheck={false}
-              rows={Math.min(14, Math.max(4, mcpText.split('\n').length + 1))}
-            />
-            <small>
-              JSON in the usual <code>mcpServers</code> format. Each server runs as a local program with your user's permissions,
-              so only add ones you trust. Values in <code>env</code> are stored in the settings file, not the keychain.
-            </small>
-            <McpStatusList status={mcp} />
-          </label>
-        </section>
-
-        <TestResult state={test} model={model.trim()} />
-        {saveError && <p className="status error" role="alert">{saveError}</p>}
+          {tab === 'advanced' && (
+            <section className="fields">
+              <HookList items={hooks} onChange={setHooks} events={initial.hook_events} />
+              <label className="field">
+                <span>MCP servers</span>
+                <textarea
+                  className="code-input"
+                  value={mcpText}
+                  onChange={(e) => setMcpText(e.target.value)}
+                  placeholder={MCP_EXAMPLE}
+                  spellCheck={false}
+                  rows={Math.min(14, Math.max(4, mcpText.split('\n').length + 1))}
+                />
+                <small>
+                  JSON in the usual <code>mcpServers</code> format. Each server runs as a local program with your user's permissions,
+                  so only add ones you trust. Values in <code>env</code> are stored in the settings file, not the keychain.
+                </small>
+                <McpStatusList status={mcp} />
+              </label>
+            </section>
+          )}
+        </div>
 
         <footer className="panel-foot">
-          <button type="button" className="btn" onClick={runTest} disabled={test.kind === 'testing'}>
-            {test.kind === 'testing' ? 'Testing…' : 'Test Connection'}
+          {saveError && <p className="status error" role="alert">{saveError}</p>}
+          <button type="button" className="btn ghost" onClick={onClose}>
+            Cancel
           </button>
           <button type="submit" className="btn primary" disabled={saving}>
-            {saving ? 'Saving…' : 'Save'}
+            {saving ? 'Saving…' : 'Save changes'}
           </button>
         </footer>
       </form>
@@ -971,12 +1067,27 @@ function McpStatusList({ status }: { status: api.McpStatus | null }) {
 }
 
 function TestResult({ state, model }: { state: TestState; model: string }) {
-  if (state.kind === 'idle' || state.kind === 'testing') return null
-  if (state.kind === 'error') return <p className="status error" role="alert">{state.message}</p>
+  if (state.kind === 'idle') return <span className="muted small-text">Checks the endpoint and lists its models.</span>
+  if (state.kind === 'testing') return <span className="muted small-text">Contacting the server…</span>
+  if (state.kind === 'error')
+    return (
+      <p className="status error" role="alert">
+        <span className="status-dot offline" aria-hidden /> {state.message}
+      </p>
+    )
   const { models, model_found } = state.report
-  const count = `${models.length} model${models.length === 1 ? '' : 's'} available`
+  const count = `${models.length} model${models.length === 1 ? '' : 's'}`
   if (model_found === false) {
-    return <p className="status warn">Connected ({count}), but “{model}” is not one of them.</p>
+    return (
+      <p className="status warn" role="status">
+        <span className="status-dot" aria-hidden /> Connected in {state.ms} ms, but “{model}” is not one of its {count}.
+      </p>
+    )
   }
-  return <p className="status ok">Connected · {count}{model_found ? `, including ${model}` : ''}.</p>
+  return (
+    <p className="status ok" role="status">
+      <span className="status-dot online" aria-hidden /> Connected in {state.ms} ms, {count}
+      {model_found ? `, including ${model}` : ''}.
+    </p>
+  )
 }

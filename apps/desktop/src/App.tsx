@@ -1,20 +1,22 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { save as saveDialog } from '@tauri-apps/plugin-dialog'
+import { AnimatePresence } from 'motion/react'
 import { useCallback, useEffect, useState } from 'react'
 import * as api from './api.ts'
 import Chat from './Chat.tsx'
+import CommandPalette from './CommandPalette.tsx'
 import Journal from './Journal.tsx'
 import Memory from './Memory.tsx'
-import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import Panel from './Panel.tsx'
+import { loadPrefs, savePrefs, type Prefs } from './prefs.ts'
 import PreviewPane from './PreviewPane.tsx'
 import Schedules from './Schedules.tsx'
 import Settings, { type SettingsView } from './Settings.tsx'
+import Sidebar, { SidebarToggle, type Connection, type PanelName } from './Sidebar.tsx'
 import Skills from './Skills.tsx'
 import TerminalPane from './TerminalPane.tsx'
 import { useWakeWord } from './voice.ts'
-
-type PanelName = 'settings' | 'memory' | 'journal' | 'schedules' | 'skills' | 'export'
 
 export default function App() {
   const [settings, setSettings] = useState<SettingsView | null>(null)
@@ -25,6 +27,10 @@ export default function App() {
   const [view, setView] = useState<{ key: number; id: number | null; folder: string | null }>({ key: 0, id: null, folder: null })
   const [activeId, setActiveId] = useState<number | null>(null)
   const [panel, setPanel] = useState<PanelName | null>(null)
+  const [palette, setPalette] = useState<null | 'root' | 'models'>(null)
+  const [prefs, setPrefsState] = useState<Prefs>(loadPrefs)
+  const [sidebarOpen, setSidebarOpen] = useState(prefs.sidebarOpen)
+  const [connection, setConnection] = useState<Connection>({ state: 'checking', detail: 'Checking the endpoint…' })
   const [pendingMemories, setPendingMemories] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [query, setQuery] = useState('')
@@ -47,6 +53,31 @@ export default function App() {
     api.listSkills().then((s) => setSkillNames(s.filter((x) => x.enabled).map((x) => x.name)), () => {})
   }, [])
   useEffect(loadSkills, [loadSkills])
+
+  const setPrefs = (p: Prefs) => {
+    setPrefsState(p)
+    savePrefs(p)
+  }
+  useEffect(() => savePrefs(prefs), []) // applies the saved font size on start
+  const toggleSidebar = useCallback(() => setSidebarOpen((o) => !o), [])
+
+  // The connection pill: a /models round trip on start, after saving settings, and every minute.
+  const checkConnection = useCallback(() => {
+    setConnection((c) => ({ ...c, state: c.state === 'online' ? 'online' : 'checking' }))
+    const t0 = performance.now()
+    api.listModels().then(
+      (m) => setConnection({ state: 'online', detail: `Connected in ${Math.round(performance.now() - t0)} ms, ${m.length} models` }),
+      (e) => setConnection({ state: 'offline', detail: `Not reachable: ${String(e)}` }),
+    )
+  }, [])
+  const hasEndpoint = !!settings?.base_url
+  useEffect(() => {
+    if (!settings) return
+    if (!hasEndpoint) return setConnection({ state: 'unset', detail: 'No endpoint set. Open Settings.' })
+    checkConnection()
+    const t = setInterval(checkConnection, 60_000)
+    return () => clearInterval(t)
+  }, [settings, hasEndpoint, checkConnection])
 
   // The model can open or close the preview at any time.
   useEffect(() => {
@@ -86,20 +117,27 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey)) return
-      if (e.key === 'n') {
+      const k = e.key.toLowerCase()
+      if (k === 'k') {
+        e.preventDefault()
+        setPalette((p) => (p ? null : 'root'))
+      } else if (k === 'n') {
         e.preventDefault()
         open(null)
-      } else if (e.key === ',') {
+      } else if (k === 'b') {
+        e.preventDefault()
+        toggleSidebar()
+      } else if (k === ',') {
         e.preventDefault()
         setPanel('settings')
-      } else if (e.key === '`') {
+      } else if (k === '`') {
         e.preventDefault()
         setTerminalOpen((t) => !t)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open])
+  }, [open, toggleSidebar])
 
   async function remove(id: number) {
     try {
@@ -111,97 +149,60 @@ export default function App() {
     }
   }
 
+  async function switchModel(model: string) {
+    try {
+      await api.setModel(model)
+      setSettings((s) => (s ? { ...s, model } : s))
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
   const closePanel = useCallback(() => setPanel(null), [])
+  const closePalette = useCallback(() => setPalette(null), [])
+  const folders = settings ? [...new Set([...settings.approved_folders, ...settings.writable_folders])] : []
 
   return (
-    <div className={`app ${previewUrl ? 'with-preview' : ''}`}>
-      <aside className="sidebar">
-        <div className="sidebar-head" data-tauri-drag-region>
-          <span className="brand">Archer</span>
-        </div>
-        <button className="btn new-chat" onClick={() => open(null)}>
-          New chat
-        </button>
-        <div className="search">
-          <input
-            className="text-input"
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Escape' && setQuery('')}
-            placeholder="Search chats"
-            aria-label="Search chats"
-          />
-        </div>
-        <nav className="conversations" aria-label="Conversations">
-          {hits?.length === 0 && <p className="muted small-text search-empty">No matches.</p>}
-          {hits?.map((h) => (
-            <button key={h.message_id} className="hit" onClick={() => open(h.conversation_id)}>
-              <span className="hit-title">{h.conversation_title}</span>
-              <span className="hit-snippet">
-                <Snippet text={h.snippet} />
-              </span>
-            </button>
-          ))}
-          {!hits && conversations.map((c) => (
-            <ConversationItem
-              key={c.id}
-              conversation={c}
-              active={c.id === activeId}
-              onOpen={() => open(c.id)}
-              onDelete={() => remove(c.id)}
-            />
-          ))}
-        </nav>
-        <div className="sidebar-foot">
-          {settings?.wake_word && (
-            <div className={`wake-indicator small-text ${wake.listening ? 'on' : 'off'}`} role="status" title={wake.error ?? ''}>
-              <span className="wake-dot" aria-hidden />
-              {wake.listening ? 'Listening for the wake word' : wake.error ? 'Wake word stopped' : 'Starting wake word…'}
-            </div>
-          )}
-          <button className="btn ghost nav-btn" onClick={() => setPanel('memory')}>
-            Memory
-            {pendingMemories > 0 && (
-              <span className="badge" aria-label={`${pendingMemories} suggested`}>
-                {pendingMemories}
-              </span>
-            )}
-          </button>
-          <button className="btn ghost nav-btn" onClick={() => setPanel('journal')}>
-            Journal
-          </button>
-          <button className="btn ghost nav-btn" onClick={() => setPanel('schedules')}>
-            Schedules
-          </button>
-          <button className="btn ghost nav-btn" onClick={() => setPanel('skills')}>
-            Skills
-          </button>
-          <button className="btn ghost nav-btn" onClick={() => setPanel('export')}>
-            Export
-          </button>
-          <button className="btn ghost nav-btn" onClick={() => setTerminalOpen((t) => !t)} aria-pressed={terminalOpen}>
-            Terminal
-          </button>
-          <button className="btn ghost nav-btn" onClick={() => setPanel('settings')} disabled={!settings}>
-            <GearIcon /> Settings
-          </button>
-        </div>
-      </aside>
+    <div className={`app ${sidebarOpen ? '' : 'sidebar-collapsed'}`}>
+      <Sidebar
+        open={sidebarOpen}
+        onToggle={toggleSidebar}
+        conversations={conversations}
+        activeId={activeId}
+        onOpen={(id) => open(id)}
+        onDelete={(id) => void remove(id)}
+        onNewChat={() => open(null)}
+        query={query}
+        onQuery={setQuery}
+        hits={hits}
+        pendingMemories={pendingMemories}
+        onPanel={setPanel}
+        terminalOpen={terminalOpen}
+        onTerminal={() => setTerminalOpen((t) => !t)}
+        connection={connection}
+        model={settings?.model ?? ''}
+        wake={{ enabled: !!settings?.wake_word, listening: wake.listening, error: wake.error }}
+      />
 
       <main className="main">
+        {!sidebarOpen && (
+          <div className="sidebar-toggle-float">
+            <SidebarToggle open={false} onToggle={toggleSidebar} />
+          </div>
+        )}
         {error && <p className="status error banner">{error}</p>}
         {settings && (
           <Chat
             key={view.key}
             initialId={view.id}
             initialFolder={view.id === null ? view.folder : (conversations.find((c) => c.id === view.id)?.working_folder ?? null)}
-            folders={[...new Set([...settings.approved_folders, ...settings.writable_folders])]}
+            folders={folders}
             model={settings.model}
             acceptsImages={settings.vision || settings.vision_base_url !== ''}
             onFolderChange={setChatFolder}
             onNewChat={(folder) => open(null, folder)}
             onModelChange={(model) => setSettings((s) => (s ? { ...s, model } : s))}
+            onModelClick={() => setPalette('models')}
             conversation={view.id === null ? null : (conversations.find((c) => c.id === view.id) ?? null)}
             personas={settings.personas.map((p) => p.name)}
             defaultPersona={settings.default_persona}
@@ -228,9 +229,32 @@ export default function App() {
       </main>
       {previewUrl && <PreviewPane url={previewUrl} />}
 
+      <AnimatePresence>
+        {palette && (
+          <CommandPalette
+            key="palette"
+            startOnModels={palette === 'models'}
+            onClose={closePalette}
+            onNewChat={() => open(null)}
+            onPanel={setPanel}
+            onToggleSidebar={toggleSidebar}
+            onToggleTerminal={() => setTerminalOpen((t) => !t)}
+            conversations={conversations}
+            onOpenChat={(id) => open(id)}
+            model={settings?.model ?? ''}
+            onModel={(m) => void switchModel(m)}
+          />
+        )}
+      </AnimatePresence>
+
       {panel === 'settings' && settings && (
         <Settings
           initial={settings}
+          prefs={prefs}
+          onPrefs={(p) => {
+            if (p.sidebarOpen !== prefs.sidebarOpen) setSidebarOpen(p.sidebarOpen)
+            setPrefs(p)
+          }}
           onSaved={(s) => {
             setSettings(s)
             setPanel(null)
@@ -242,7 +266,7 @@ export default function App() {
       {panel === 'schedules' && settings && (
         <Schedules
           onClose={closePanel}
-          folders={[...new Set([...settings.approved_folders, ...settings.writable_folders])]}
+          folders={folders}
           skills={skillNames}
           onOpen={(id) => {
             setPanel(null)
@@ -262,39 +286,6 @@ export default function App() {
           }}
         />
       )}
-    </div>
-  )
-}
-
-function ConversationItem(props: {
-  conversation: api.Conversation
-  active: boolean
-  onOpen: () => void
-  onDelete: () => void
-}) {
-  // Two-step delete: the native confirm() dialog is unreliable inside webviews.
-  const [confirming, setConfirming] = useState(false)
-  useEffect(() => {
-    if (!confirming) return
-    const t = setTimeout(() => setConfirming(false), 3000)
-    return () => clearTimeout(t)
-  }, [confirming])
-
-  return (
-    <div className={`conv ${props.active ? 'active' : ''}`}>
-      <button className="conv-title" onClick={props.onOpen} title={props.conversation.title}>
-        {props.conversation.kind !== 'chat' && (
-          <span className="conv-kind">{props.conversation.kind === 'subagent' ? 'sub' : 'sched'}</span>
-        )}
-        {props.conversation.title}
-      </button>
-      <button
-        className={`conv-delete ${confirming ? 'confirming' : ''}`}
-        onClick={() => (confirming ? props.onDelete() : setConfirming(true))}
-        aria-label={confirming ? 'Confirm delete' : `Delete ${props.conversation.title}`}
-      >
-        {confirming ? 'Delete' : '✕'}
-      </button>
     </div>
   )
 }
@@ -349,21 +340,5 @@ function ExportPanel({ activeId, onClose }: { activeId: number | null; onClose: 
         {status && <p className={`status flush ${status.ok ? 'ok' : 'error'}`}>{status.text}</p>}
       </div>
     </Panel>
-  )
-}
-
-/** Renders FTS snippets, where matches are wrapped in [ and ]. */
-function Snippet({ text }: { text: string }) {
-  return text.split(/(\[[^\]]*\])/).map((part, i) =>
-    part.startsWith('[') && part.endsWith(']') ? <mark key={i}>{part.slice(1, -1)}</mark> : part,
-  )
-}
-
-function GearIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-    </svg>
   )
 }

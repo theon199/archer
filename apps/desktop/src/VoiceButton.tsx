@@ -1,3 +1,4 @@
+import { Mic } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { NOT_SET_UP, type Recording, startRecording, stopAudio, transcribe, voiceStatus } from './voice.ts'
 
@@ -77,14 +78,14 @@ export default function VoiceButton({ onTranscript, busy, armed, onArmedHandled 
     <span className="voice">
       <button
         type="button"
-        className={`btn ghost mic-btn ${state}`}
+        className={`icon-btn mic-btn ${state}`}
         aria-label={label}
         title={error ?? label}
         aria-pressed={state === 'listening'}
         disabled={state === 'transcribing' || (busy && state === 'idle')}
         onClick={() => (setupNote ? setError(setupNote) : rec.current ? void rec.current.stop() : void begin(false))}
       >
-        <MicIcon />
+        <Mic size={16} strokeWidth={1.5} />
         {state === 'listening' && <span className="mic-live" aria-hidden />}
       </button>
       {error && (
@@ -93,14 +94,5 @@ export default function VoiceButton({ onTranscript, busy, armed, onArmedHandled 
         </span>
       )}
     </span>
-  )
-}
-
-function MicIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
-      <rect x="9" y="3" width="6" height="11" rx="3" />
-      <path d="M5 11a7 7 0 0 0 14 0M12 18v3" />
-    </svg>
   )
 }
