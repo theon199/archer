@@ -1,6 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { save as saveDialog } from '@tauri-apps/plugin-dialog'
+import { relaunch } from '@tauri-apps/plugin-process'
+import { check, type Update } from '@tauri-apps/plugin-updater'
 import { AnimatePresence } from 'motion/react'
 import { useCallback, useEffect, useState } from 'react'
 import * as api from './api.ts'
@@ -191,6 +193,7 @@ export default function App() {
           </div>
         )}
         {error && <p className="status error banner">{error}</p>}
+        <UpdateBanner />
         {settings && (
           <Chat
             key={view.key}
@@ -341,5 +344,36 @@ function ExportPanel({ activeId, onClose }: { activeId: number | null; onClose: 
         {status && <p className={`status flush ${status.ok ? 'ok' : 'error'}`}>{status.text}</p>}
       </div>
     </Panel>
+  )
+}
+
+// Checks GitHub Releases once at launch; offline or no release just means no banner.
+function UpdateBanner() {
+  const [update, setUpdate] = useState<Update | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState<string | null>(null)
+  useEffect(() => {
+    check().then(setUpdate, () => {})
+  }, [])
+  if (!update) return null
+  async function install() {
+    setBusy(true)
+    setFailed(null)
+    try {
+      await update!.downloadAndInstall()
+      await relaunch()
+    } catch (e) {
+      setFailed(String(e))
+      setBusy(false)
+    }
+  }
+  return (
+    <p className="status banner" role="status">
+      Archer {update.version} is available.{' '}
+      <button type="button" className="btn primary" disabled={busy} onClick={() => void install()}>
+        {busy ? 'Updating…' : 'Update and restart'}
+      </button>
+      {failed && <span className="error"> {failed}</span>}
+    </p>
   )
 }

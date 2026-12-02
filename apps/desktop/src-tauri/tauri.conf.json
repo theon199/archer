@@ -1,7 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Archer",
-  "version": "0.2.0",
   "identifier": "dev.archer.desktop",
   "build": {
     "beforeDevCommand": "pnpm dev",
@@ -32,6 +31,15 @@
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRDOEZBQTBEQ0Q0QUM2ODkKUldTSnhrck5EYXFQVE9IdkdPNUh3cG1wSXdUUk9mdWRFVnRLKzJaQkp5TnBJempkUHRuS0dZbVEK",
+      "endpoints": [
+        "https://github.com/theon199/archer/releases/latest/download/latest.json"
+      ]
+    }
   }
 }
