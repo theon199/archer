@@ -218,6 +218,7 @@ export default function App() {
             wakeCount={wakeCount}
             onCodingChange={onCodingChange}
             toolGroups={settings.tool_groups.filter(([id]) => settings.enabled_tools.includes(id))}
+            permissionMode={settings.permission_mode}
           />
         )}
         {/* Stays mounted once opened, so collapsing keeps hidden tabs and scrollback. */}

@@ -69,6 +69,7 @@ async fn drives_a_real_browser() {
         settings_dir: None,
         checkpoint: None,
         auto_write_root: None,
+        mode: Default::default(),
     });
     let tool = |kind| BrowserTool { kind, browser: browser.clone(), settings: BrowserSettings::default(), guard: guard.clone() };
     let url = serve_page().await;

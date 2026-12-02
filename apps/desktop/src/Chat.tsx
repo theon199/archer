@@ -1,4 +1,4 @@
-import { ArrowUp, Box, Camera, Check, ChevronRight, CircleSlash, Copy, GitBranch, Info, Loader2, RotateCcw, Square, X } from 'lucide-react'
+import { ArrowUp, Box, Camera, Check, ChevronRight, CircleSlash, Copy, GitBranch, Info, Loader2, RotateCcw, ShieldAlert, ShieldCheck, Square, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import * as api from './api.ts'
 import Markdown from './Markdown.tsx'
@@ -38,6 +38,8 @@ type Props = {
   onCodingChange: (coding: boolean) => void
   /** Tool groups enabled in Settings, with labels, for coding mode's extra tools. */
   toolGroups: [string, string][]
+  /** Shown as a header chip when it skips approvals. */
+  permissionMode: api.PermissionMode
 }
 
 /** Groups coding mode always has; others can be added back per chat. */
@@ -560,6 +562,15 @@ export default function Chat(props: Props) {
             </option>
           ))}
         </select>
+        {props.permissionMode !== 'ask' && (
+          <span
+            className={`chip mode-chip ${props.permissionMode}`}
+            title={props.permissionMode === 'full' ? 'File changes, commands and scripts run without asking. Change it in Settings > Permissions.' : 'File changes in writable folders apply without asking. Change it in Settings > Permissions.'}
+          >
+            {props.permissionMode === 'full' ? <ShieldAlert size={12} strokeWidth={1.5} aria-hidden /> : <ShieldCheck size={12} strokeWidth={1.5} aria-hidden />}
+            {props.permissionMode === 'full' ? 'Full access' : 'Auto-approve edits'}
+          </span>
+        )}
         {kind !== 'chat' && <span className="chip kind-chip">{kind === 'subagent' ? 'Subagent' : 'Scheduled'}</span>}
         {props.personas.length > 0 && (
           <select
@@ -1179,6 +1190,11 @@ const APPROVAL_TITLES = {
   code: 'Run script?',
   write: 'Write file?',
   patch: 'Edit file?',
+  delete: 'Move to the Trash?',
+  delete_permanent: 'Delete permanently?',
+  move: 'Move?',
+  copy: 'Copy?',
+  mkdir: 'Create folder?',
   skill: 'Save skill?',
   schedule: 'Save scheduled task?',
   browser: 'Click in the browser?',
@@ -1254,8 +1270,8 @@ function ApprovalCard({ request, onAnswer }: { request: api.ApprovalRequest; onA
         </details>
       )}
       <div className="prompt-actions">
-        <button className="btn primary small-btn" onClick={() => onAnswer('once')} autoFocus>
-          Approve once
+        <button className={`btn small-btn ${request.kind === 'delete_permanent' ? 'danger' : 'primary'}`} onClick={() => onAnswer('once')} autoFocus>
+          {request.kind === 'delete_permanent' ? 'Delete permanently' : 'Approve once'}
         </button>
         {request.prefix && (
           <button className="btn small-btn" onClick={() => onAnswer('always')}>

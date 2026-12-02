@@ -273,6 +273,299 @@ impl Tool for Patch {
     }
 }
 
+/// An existing entry to delete or move, *without* following a final symlink
+/// (so deleting a link never touches its target). The parent is resolved and
+/// must sit inside a root, and the entry may not be a root itself.
+pub fn resolve_entry(roots: &[PathBuf], path: &str) -> Result<PathBuf, String> {
+    if roots.is_empty() {
+        return Err("no folders are writable; the owner can add one in Settings".into());
+    }
+    let requested = Path::new(path);
+    if !requested.is_absolute() {
+        return Err(format!("use an absolute path inside a writable folder: {}", list_roots(roots)));
+    }
+    if requested.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("{path}: `..` is not allowed here"));
+    }
+    std::fs::symlink_metadata(requested).map_err(|e| format!("{path}: {e}"))?;
+    let (Some(parent), Some(name)) = (requested.parent(), requested.file_name()) else {
+        return Err(format!("{path} can't be changed"));
+    };
+    let real = std::fs::canonicalize(parent).map_err(|e| format!("{path}: {e}"))?.join(name);
+    if roots.iter().any(|r| real == *r || std::fs::canonicalize(&real).is_ok_and(|c| c == *r)) {
+        return Err(format!("{path} is a writable folder itself; remove it from Settings instead"));
+    }
+    if roots.iter().any(|r| real.starts_with(r)) {
+        Ok(real)
+    } else {
+        Err(format!("{path} is outside the writable folders: {}", list_roots(roots)))
+    }
+}
+
+/// `to` itself, or `to/<name of from>` when `to` is an existing folder. Must not exist yet.
+fn destination(roots: &[PathBuf], from: &Path, to: &str) -> Result<PathBuf, String> {
+    let mut dest = resolve_for_write(roots, to)?;
+    if dest.is_dir() {
+        dest.push(from.file_name().ok_or("source has no name")?);
+    }
+    if std::fs::symlink_metadata(&dest).is_ok() {
+        return Err(format!("{} already exists; delete it first or pick another name", dest.display()));
+    }
+    if dest.starts_with(from) {
+        return Err("can't put a folder inside itself".into());
+    }
+    Ok(dest)
+}
+
+/// "file, 4 KB" or "folder with 132 files, 18 MB" for approval cards. Counting stops at 10,000 entries.
+fn describe(path: &Path) -> String {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return "missing".into() };
+    if meta.file_type().is_symlink() {
+        return "symlink (only the link is changed)".into();
+    }
+    if !meta.is_dir() {
+        return format!("file, {}", size(meta.len()));
+    }
+    let (mut files, mut bytes, mut stack) = (0u64, 0u64, vec![path.to_path_buf()]);
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let Ok(m) = e.metadata() else { continue };
+            if files >= 10_000 {
+                return format!("folder with over 10,000 files, over {}", size(bytes));
+            }
+            if m.is_dir() && !e.file_type().is_ok_and(|t| t.is_symlink()) {
+                stack.push(e.path());
+            } else {
+                files += 1;
+                bytes += m.len();
+            }
+        }
+    }
+    format!("folder with {files} file{}, {}", if files == 1 { "" } else { "s" }, size(bytes))
+}
+
+fn size(bytes: u64) -> String {
+    match bytes {
+        b if b < 1024 => format!("{b} bytes"),
+        b if b < 1024 * 1024 => format!("{} KB", b / 1024),
+        b if b < 1024 * 1024 * 1024 => format!("{:.1} MB", b as f64 / 1048576.0),
+        b => format!("{:.1} GB", b as f64 / 1073741824.0),
+    }
+}
+
+/// Copies a file or folder tree. Symlinks are recreated as links, never followed.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    let meta = std::fs::symlink_metadata(from)?;
+    if meta.file_type().is_symlink() {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+        return Ok(());
+    }
+    if !meta.is_dir() {
+        return std::fs::copy(from, to).map(drop);
+    }
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        copy_tree(&e.path(), &to.join(e.file_name()))?;
+    }
+    Ok(())
+}
+
+fn is_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+pub struct DeletePath {
+    pub roots: Arc<Vec<PathBuf>>,
+    pub guard: Arc<Guard>,
+}
+
+impl Tool for DeletePath {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::function(
+            "delete_path",
+            "Delete a file or folder inside a writable folder. By default it goes to the Trash, so the owner can get it back. \
+             Set `permanent` only when the owner explicitly asks to delete permanently; that always asks the owner first.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Absolute path of the file or folder" },
+                    "permanent": { "type": "boolean", "description": "Skip the Trash. Can't be undone for folders." }
+                },
+                "required": ["path"]
+            }),
+        )
+    }
+
+    fn call(&self, args: Value) -> BoxFuture<'_, ToolResult> {
+        async move {
+            let path = arg(&args, "path")?;
+            let permanent = args.get("permanent").and_then(Value::as_bool).unwrap_or(false);
+            let target = resolve_entry(&self.roots, path)?;
+            let what = describe(&target);
+            let folder = target.parent().unwrap_or(&target).to_path_buf();
+            let subject = target.display().to_string();
+            if permanent {
+                let file = is_file(&target);
+                let detail = if file { format!("{what}. It can be restored with this turn's roll back.") } else { format!("{what}. This can't be undone.") };
+                let snapshot: &[&Path] = if file { &[&target] } else { &[] };
+                self.guard.check_change("delete_path", "delete_permanent", &folder, &subject, &detail, true, snapshot).await?;
+                let t = target.clone();
+                tokio::task::spawn_blocking(move || if std::fs::symlink_metadata(&t)?.is_dir() { std::fs::remove_dir_all(&t) } else { std::fs::remove_file(&t) })
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| format!("{path}: {e}"))?;
+                Ok(format!("Permanently deleted {subject} ({what})"))
+            } else {
+                self.guard.check_change("delete_path", "delete", &folder, &subject, &format!("{what}. It goes to the Trash."), false, &[]).await?;
+                let t = target.clone();
+                tokio::task::spawn_blocking(move || trash::delete(&t)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{path}: could not move to the Trash: {e}"))?;
+                Ok(format!("Moved {subject} to the Trash ({what})"))
+            }
+        }
+        .boxed()
+    }
+}
+
+pub struct MovePath {
+    pub roots: Arc<Vec<PathBuf>>,
+    pub guard: Arc<Guard>,
+}
+
+impl Tool for MovePath {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::function(
+            "move_path",
+            "Move or rename a file or folder; both places must be inside writable folders. If `to` is an existing folder, \
+             the item moves into it. Never overwrites: fails if the destination exists.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "from": { "type": "string", "description": "Absolute path to move" },
+                    "to": { "type": "string", "description": "Absolute new path, or an existing folder to move into" }
+                },
+                "required": ["from", "to"]
+            }),
+        )
+    }
+
+    fn call(&self, args: Value) -> BoxFuture<'_, ToolResult> {
+        async move {
+            let from = resolve_entry(&self.roots, arg(&args, "from")?)?;
+            let to = destination(&self.roots, &from, arg(&args, "to")?)?;
+            let subject = format!("{} → {}", from.display(), to.display());
+            let file = is_file(&from);
+            let snapshot: Vec<&Path> = if file { vec![&from, &to] } else { vec![] };
+            let folder = from.parent().unwrap_or(&from).to_path_buf();
+            self.guard.check_change("move_path", "move", &folder, &subject, &describe(&from), false, &snapshot).await?;
+            let (f, t) = (from.clone(), to.clone());
+            tokio::task::spawn_blocking(move || {
+                if let Some(parent) = t.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                match std::fs::rename(&f, &t) {
+                    // Another disk: copy, then remove the original.
+                    Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                        copy_tree(&f, &t)?;
+                        if std::fs::symlink_metadata(&f)?.is_dir() { std::fs::remove_dir_all(&f) } else { std::fs::remove_file(&f) }
+                    }
+                    other => other,
+                }
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("could not move: {e}"))?;
+            Ok(format!("Moved {subject}"))
+        }
+        .boxed()
+    }
+}
+
+pub struct CopyPath {
+    /// Readable roots (the source).
+    pub read: Arc<Vec<PathBuf>>,
+    /// Writable roots (the destination).
+    pub write: Arc<Vec<PathBuf>>,
+    pub guard: Arc<Guard>,
+}
+
+impl Tool for CopyPath {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::function(
+            "copy_path",
+            "Copy a file or folder from an approved folder into a writable folder. If `to` is an existing folder, the copy \
+             goes inside it. Never overwrites: fails if the destination exists.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "from": { "type": "string", "description": "Absolute path to copy" },
+                    "to": { "type": "string", "description": "Absolute new path, or an existing folder to copy into" }
+                },
+                "required": ["from", "to"]
+            }),
+        )
+    }
+
+    fn call(&self, args: Value) -> BoxFuture<'_, ToolResult> {
+        async move {
+            let from = resolve(&self.read, arg(&args, "from")?)?;
+            let to = destination(&self.write, &from, arg(&args, "to")?)?;
+            let subject = format!("{} → {}", from.display(), to.display());
+            let snapshot: Vec<&Path> = if is_file(&from) { vec![&to] } else { vec![] };
+            let folder = to.parent().unwrap_or(&to).to_path_buf();
+            self.guard.check_change("copy_path", "copy", &folder, &subject, &describe(&from), false, &snapshot).await?;
+            let (f, t) = (from.clone(), to.clone());
+            tokio::task::spawn_blocking(move || {
+                if let Some(parent) = t.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                copy_tree(&f, &t)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("could not copy: {e}"))?;
+            Ok(format!("Copied {subject}"))
+        }
+        .boxed()
+    }
+}
+
+pub struct MakeFolder {
+    pub roots: Arc<Vec<PathBuf>>,
+    pub guard: Arc<Guard>,
+}
+
+impl Tool for MakeFolder {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::function(
+            "make_folder",
+            "Create a folder (and any missing parents) inside a writable folder.",
+            json!({
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "Absolute folder path" } },
+                "required": ["path"]
+            }),
+        )
+    }
+
+    fn call(&self, args: Value) -> BoxFuture<'_, ToolResult> {
+        async move {
+            let path = arg(&args, "path")?;
+            let dir = resolve_for_write(&self.roots, path)?;
+            if dir.is_dir() {
+                return Ok(format!("{} already exists", dir.display()));
+            }
+            let subject = dir.display().to_string();
+            let folder = dir.parent().unwrap_or(&dir).to_path_buf();
+            self.guard.check_change("make_folder", "mkdir", &folder, &subject, "New empty folder.", false, &[]).await?;
+            tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("{path}: {e}"))?;
+            Ok(format!("Created folder {subject}"))
+        }
+        .boxed()
+    }
+}
+
 const MAX_MATCHES: usize = 200;
 const MAX_SEARCH_FILE_BYTES: u64 = 1024 * 1024;
 /// Folders that are almost never what the owner means to search.
@@ -397,6 +690,58 @@ mod tests {
             std::os::unix::fs::symlink(outside.join("t.txt"), writable.join("t.txt")).unwrap();
             assert!(w(&writable.join("t.txt")).is_err(), "symlinked file");
         }
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn file_ops_follow_permission_mode_and_stay_inside_roots() {
+        use super::super::safety::PermissionMode;
+        let base = std::env::temp_dir().join(format!("archer-ops-{}", std::process::id()));
+        let w = base.join("w");
+        std::fs::create_dir_all(w.join("sub")).unwrap();
+        std::fs::write(w.join("a.txt"), "a").unwrap();
+        std::fs::write(base.join("outside.txt"), "keep").unwrap();
+        let roots = Arc::new(canonical_roots(&[w.clone()]));
+        let rw = roots.first().unwrap().clone();
+        let p = |s: &str| rw.join(s).to_string_lossy().into_owned();
+        let guard = |mode| Arc::new(Guard { mode, ..Guard::default() });
+
+        // Ask mode with nobody to answer: nothing changes.
+        let mv = MovePath { roots: roots.clone(), guard: guard(PermissionMode::Ask) };
+        assert!(mv.call(json!({ "from": p("a.txt"), "to": p("b.txt") })).await.is_err());
+        assert!(rw.join("a.txt").exists());
+
+        // Auto-approve edits: move into a folder, copy, new folder apply directly.
+        let auto = guard(PermissionMode::AutoEdits);
+        let mv = MovePath { roots: roots.clone(), guard: auto.clone() };
+        mv.call(json!({ "from": p("a.txt"), "to": p("sub") })).await.unwrap();
+        assert!(rw.join("sub/a.txt").exists() && !rw.join("a.txt").exists());
+        let cp = CopyPath { read: roots.clone(), write: roots.clone(), guard: auto.clone() };
+        cp.call(json!({ "from": p("sub"), "to": p("copy") })).await.unwrap();
+        assert_eq!(std::fs::read_to_string(rw.join("copy/a.txt")).unwrap(), "a");
+        assert!(cp.call(json!({ "from": p("sub"), "to": p("copy") })).await.is_ok(), "existing folder: copies inside it");
+        assert!(cp.call(json!({ "from": p("sub"), "to": p("copy") })).await.unwrap_err().contains("already exists"), "never overwrites");
+        assert!(mv.call(json!({ "from": p("sub"), "to": p("sub/inner") })).await.is_err(), "folder into itself");
+        let mk = MakeFolder { roots: roots.clone(), guard: auto.clone() };
+        mk.call(json!({ "path": p("new/deep") })).await.unwrap();
+        assert!(rw.join("new/deep").is_dir());
+
+        // Permanent deletes ask even in full access; with nobody to answer they don't happen.
+        let del = DeletePath { roots: roots.clone(), guard: guard(PermissionMode::Full) };
+        assert!(del.call(json!({ "path": p("copy"), "permanent": true })).await.is_err());
+        assert!(rw.join("copy").exists());
+
+        // Roots themselves, paths outside, `..` and symlink targets are off limits.
+        assert!(resolve_entry(&roots, rw.to_str().unwrap()).unwrap_err().contains("writable folder itself"));
+        assert!(resolve_entry(&roots, base.join("outside.txt").to_str().unwrap()).is_err());
+        assert!(resolve_entry(&roots, &format!("{}/sub/../a.txt", rw.display())).is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("outside.txt"), rw.join("link")).unwrap();
+            assert_eq!(resolve_entry(&roots, &p("link")).unwrap(), rw.join("link"), "the link itself, not its target");
+            assert!(mv.call(json!({ "from": base.join("outside.txt").to_string_lossy(), "to": p("x") })).await.is_err());
+        }
+        assert_eq!(std::fs::read_to_string(base.join("outside.txt")).unwrap(), "keep");
         std::fs::remove_dir_all(&base).unwrap();
     }
 

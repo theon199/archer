@@ -114,6 +114,8 @@ pub struct Settings {
     /// Missing in older files (false), so `load` adds them exactly once.
     #[serde(default)]
     pub search_keyless_mcp_added: bool,
+    /// Ask, auto-approve edits, or full access (see `PermissionMode`).
+    pub permission_mode: crate::tools::safety::PermissionMode,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -189,6 +191,7 @@ impl Default for Settings {
             search_backends: crate::tools::search::BACKENDS.iter().map(|(id, _)| id.to_string()).collect(),
             searxng_url: String::new(),
             search_keyless_mcp_added: true,
+            permission_mode: Default::default(),
         }
     }
 }
@@ -339,6 +342,7 @@ impl Settings {
             notes_dir,
             browser_settings: crate::tools::browser::BrowserSettings { cdp_url: self.browser_cdp_url.clone(), path: self.browser_path.clone() },
             search_order: self.search_backends.clone(),
+            permission_mode: self.permission_mode,
             ..ToolConfig::default()
         }
     }

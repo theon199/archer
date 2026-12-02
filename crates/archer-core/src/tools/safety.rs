@@ -52,10 +52,35 @@ pub const DEFAULT_DENIED: &[&str] = &[
     "reboot",
 ];
 
+/// How much the owner wants to be asked, set in Settings. Deny-list matches
+/// are refused in every mode, and permanent deletes always ask.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionMode {
+    /// Every change and command waits for the owner's click.
+    #[default]
+    Ask,
+    /// File changes inside writable folders (write, patch, trash, move, copy,
+    /// new folder) apply directly; commands and scripts still ask.
+    AutoEdits,
+    /// File changes, commands and scripts all run without asking.
+    Full,
+}
+
+impl PermissionMode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "approved",
+            Self::AutoEdits => "auto-approved (auto-approve edits)",
+            Self::Full => "auto-approved (full access)",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ApprovalRequest {
-    /// `command`, `code`, `write`, `patch`, `skill`, `schedule`, `browser`,
-    /// `browser_eval` or `screenshot`.
+    /// `command`, `code`, `write`, `patch`, `delete`, `delete_permanent`, `move`,
+    /// `copy`, `mkdir`, `skill`, `schedule`, `browser`, `browser_eval` or `screenshot`.
     pub kind: &'static str,
     pub folder: String,
     pub subject: String,
@@ -77,6 +102,7 @@ pub struct Guard {
     /// Coding mode: writes and patches inside this (canonical) project folder apply
     /// without a card. The checkpoint is still taken, so the turn can be rolled back.
     pub auto_write_root: Option<PathBuf>,
+    pub mode: PermissionMode,
 }
 
 /// What a scheduled run's host answers for an approval kind the owner
@@ -104,6 +130,10 @@ impl Guard {
         let rule = allow_match(&self.allowed.lock().unwrap(), command, cwd).map(|r| r.prefix.clone());
         if let Some(prefix) = rule {
             self.record(tool, command, &format!("auto-allowed: {prefix}"));
+            return Ok(());
+        }
+        if self.mode == PermissionMode::Full {
+            self.record(tool, command, self.mode.label());
             return Ok(());
         }
         let prefix = suggest_prefix(command);
@@ -157,6 +187,13 @@ impl Guard {
             }
             return Ok(());
         }
+        if self.mode != PermissionMode::Ask {
+            self.record(tool, &subject, self.mode.label());
+            if let Some(cp) = &self.checkpoint {
+                cp.save(path).map_err(|e| format!("could not save a checkpoint before writing: {e}"))?;
+            }
+            return Ok(());
+        }
         let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
         let request = ApprovalRequest { kind, folder, subject: subject.clone(), detail, prefix: None };
         match self.ask(request).await.as_deref() {
@@ -175,7 +212,39 @@ impl Guard {
     /// Scripts always ask; the card shows the whole script.
     pub async fn check_code(&self, tool: &str, language: &str, code: &str) -> Result<(), String> {
         let subject = format!("{language} script, {} lines", code.lines().count());
+        if self.mode == PermissionMode::Full {
+            self.record(tool, &subject, self.mode.label());
+            return Ok(());
+        }
         self.confirm(tool, "code", "a new temporary folder", &subject, code).await
+    }
+
+    /// Trash, move, copy and new-folder changes. They ask in Ask mode and apply
+    /// directly in the auto modes (and in coding mode's project folder);
+    /// `always_ask` (permanent deletes) asks in every mode. `snapshot` lists
+    /// single files to checkpoint first, so the turn can be rolled back.
+    pub async fn check_change(
+        &self,
+        tool: &str,
+        kind: &'static str,
+        folder: &Path,
+        subject: &str,
+        detail: &str,
+        always_ask: bool,
+        snapshot: &[&Path],
+    ) -> Result<(), String> {
+        let in_project = self.auto_write_root.as_ref().is_some_and(|root| folder.starts_with(root));
+        if always_ask || (self.mode == PermissionMode::Ask && !in_project) {
+            self.confirm(tool, kind, &folder.display().to_string(), subject, detail).await?;
+        } else {
+            self.record(tool, subject, if in_project { "applied directly (coding mode)" } else { self.mode.label() });
+        }
+        if let Some(cp) = &self.checkpoint {
+            for path in snapshot {
+                cp.save(path).map_err(|e| format!("could not save a checkpoint first: {e}"))?;
+            }
+        }
+        Ok(())
     }
 
     /// Any other change that always asks (saving a skill, creating a scheduled
@@ -337,6 +406,19 @@ mod tests {
             assert_eq!(deny_match(&deny, ok), None, "should allow {ok:?}");
         }
         assert!(glob("a*c", "abbbc") && glob("*", "") && !glob("a*c", "abd"));
+    }
+
+    #[tokio::test]
+    async fn full_access_runs_commands_but_never_deny_listed_ones() {
+        let cwd = std::env::temp_dir();
+        let guard = |mode| Guard { mode, denied: vec!["rm -rf /".into()], ..Guard::default() };
+        assert!(guard(PermissionMode::Ask).check_command("terminal", "ls", &cwd).await.is_err(), "ask: no host, no run");
+        assert!(guard(PermissionMode::AutoEdits).check_command("terminal", "ls", &cwd).await.is_err(), "auto edits: commands still ask");
+        assert!(guard(PermissionMode::Full).check_command("terminal", "ls", &cwd).await.is_ok());
+        assert!(guard(PermissionMode::Full).check_command("terminal", "sudo rm -rf /", &cwd).await.is_err());
+        assert!(guard(PermissionMode::AutoEdits).check_code("execute_code", "python", "print(1)").await.is_err());
+        assert!(guard(PermissionMode::Full).check_code("execute_code", "python", "print(1)").await.is_ok());
+        assert_eq!(serde_json::to_string(&PermissionMode::AutoEdits).unwrap(), "\"auto_edits\"");
     }
 
     #[test]

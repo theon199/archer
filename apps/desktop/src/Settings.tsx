@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core'
+import { homeDir } from '@tauri-apps/api/path'
 import { open as pickFolder } from '@tauri-apps/plugin-dialog'
 import { type FormEvent, useEffect, useState } from 'react'
-import { Activity, Bot, Globe, Loader2, Mic, Palette, Plug, ScanEye, ShieldCheck, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import { Activity, Bot, Globe, Hand, HardDrive, Loader2, Mic, Palette, Plug, ScanEye, ShieldAlert, ShieldCheck, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import * as api from './api.ts'
 import Panel, { CloseButton } from './Panel.tsx'
 import { FONT_SIZES, type Prefs } from './prefs.ts'
@@ -66,6 +67,7 @@ export type SettingsView = {
   search_backend_list: [string, string][]
   /** (id, name, base URL, suggested model) */
   cloud_presets: [string, string, string, string][]
+  permission_mode: api.PermissionMode
 }
 /** The voice, wake word, X search and coding fields, edited as one object. */
 type Extras = Pick<
@@ -98,11 +100,17 @@ type Props = {
 }
 
 type Tab = 'connection' | 'appearance' | 'profile' | 'tools' | 'search' | 'vision' | 'voice' | 'advanced'
+const PERMISSION_MODES: [api.PermissionMode, string, string, LucideIcon][] = [
+  ['ask', 'Ask every time', 'Every file change, command and script waits for your click.', Hand],
+  ['auto_edits', 'Auto-approve file edits', 'Creating, editing, moving, copying and trashing files in writable folders just happens. Commands still ask.', ShieldCheck],
+  ['full', 'Full access', 'File changes, commands and scripts all run without asking. Use when you trust the model with this Mac.', ShieldAlert],
+]
+
 const TABS: [Tab, string, LucideIcon][] = [
   ['connection', 'Connection', Plug],
   ['appearance', 'Appearance', Palette],
   ['profile', 'Profile', Bot],
-  ['tools', 'Tools & access', ShieldCheck],
+  ['tools', 'Permissions', ShieldCheck],
   ['search', 'Search', Globe],
   ['vision', 'Vision & browser', ScanEye],
   ['voice', 'Voice', Mic],
@@ -127,6 +135,11 @@ export default function Settings({ initial, prefs, onPrefs, onSaved, onClose }: 
   const [cdpUrl, setCdpUrl] = useState(initial.browser_cdp_url)
   const [browserPath, setBrowserPath] = useState(initial.browser_path)
   const [enabledTools, setEnabledTools] = useState(initial.enabled_tools)
+  const [permissionMode, setPermissionMode] = useState(initial.permission_mode)
+  const [home, setHome] = useState<string | null>(null)
+  useEffect(() => {
+    homeDir().then((h) => setHome(h.replace(/\/$/, '')), () => {})
+  }, [])
   const [folders, setFolders] = useState(initial.approved_folders)
   const [writable, setWritable] = useState(initial.writable_folders)
   const [allowed, setAllowed] = useState(initial.allowed_commands)
@@ -211,6 +224,7 @@ export default function Settings({ initial, prefs, onPrefs, onSaved, onClose }: 
     search_backends: searchOrder,
     searxng_url: searxng,
     search_keyless_mcp_added: initial.search_keyless_mcp_added,
+    permission_mode: permissionMode,
   })
 
   async function pick(list: string[], set: (l: string[]) => void, title: string) {
@@ -389,6 +403,61 @@ export default function Settings({ initial, prefs, onPrefs, onSaved, onClose }: 
 
           {tab === 'tools' && (
             <section className="fields">
+              <div className="field">
+                <span>When Archer changes things</span>
+                <div className="mode-cards" role="radiogroup" aria-label="Permission mode">
+                  {PERMISSION_MODES.map(([id, title, body, Icon]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      role="radio"
+                      aria-checked={permissionMode === id}
+                      className={`mode-card ${id}`}
+                      onClick={() => setPermissionMode(id)}
+                    >
+                      <Icon size={16} strokeWidth={1.5} aria-hidden />
+                      <span className="mode-title">{title}</span>
+                      <span className="mode-body">{body}</span>
+                    </button>
+                  ))}
+                </div>
+                <small>
+                  Blocked commands are refused and permanent deletes ask in every mode. Scheduled tasks keep their own
+                  pre-approvals. Every action is logged in the Journal, and file edits can be rolled back per turn.
+                </small>
+              </div>
+
+              <div className="field">
+                <span>Your Mac</span>
+                {home && (
+                  <div className="row flex-wrap">
+                    <button
+                      type="button"
+                      className="btn small-btn"
+                      disabled={folders.includes(home) || writable.includes(home)}
+                      onClick={() => setFolders([...folders, home])}
+                    >
+                      Let Archer read my home folder
+                    </button>
+                    <button type="button" className="btn small-btn" disabled={writable.includes(home)} onClick={() => setWritable([...writable, home])}>
+                      Let Archer change files in my home folder
+                    </button>
+                  </div>
+                )}
+                <small>
+                  Adds <code>{home ?? '~'}</code> to the folder lists below, which covers Desktop, Documents, Downloads and your
+                  projects. Pick <code>/</code> with Add folder for the whole disk.
+                </small>
+                {perms && perms.accessibility !== null && (
+                  <div className="row">
+                    <button type="button" className="btn ghost small-btn" onClick={() => void api.openPrivacyPane('files')}>
+                      <HardDrive size={13} strokeWidth={1.5} aria-hidden /> Open Full Disk Access
+                    </button>
+                    <small>macOS still guards Desktop, Documents, Downloads and iCloud. Add Archer there once so it is never blocked.</small>
+                  </div>
+                )}
+              </div>
+
               <div className="field">
                 <span>Tools</span>
                 {initial.tool_groups.map(([id, label]) => (

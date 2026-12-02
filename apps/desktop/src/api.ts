@@ -41,7 +41,9 @@ export type AgentEvent =
   | { type: 'notice'; text: string }
 
 export type ApprovalRequest = {
-  kind: 'command' | 'code' | 'write' | 'patch' | 'skill' | 'schedule' | 'browser' | 'browser_eval' | 'screenshot' | 'computer'
+  kind:
+    | 'command' | 'code' | 'write' | 'patch' | 'delete' | 'delete_permanent' | 'move' | 'copy' | 'mkdir'
+    | 'skill' | 'schedule' | 'browser' | 'browser_eval' | 'screenshot' | 'computer'
   /** Folder the command runs in, the file's folder, or the page URL for browser actions. */
   folder: string
   /** The command line, or the file path. */
@@ -167,12 +169,14 @@ export const setPersona = (conversationId: number, persona: string | null) =>
 /** Coding chats get files and terminal plus `extraGroups`. */
 export const setMode = (conversationId: number, mode: 'chat' | 'coding', extraGroups: string[] = []) =>
   invoke<Conversation>('set_mode', { conversationId, mode, extraGroups })
+/** How much file changes, commands and scripts ask first (Settings > Permissions). */
+export type PermissionMode = 'ask' | 'auto_edits' | 'full'
 export type CodingStatus = { sandboxed: boolean; image: string; docker_note: string | null; writable: boolean }
 export const codingStatus = (folder: string | null) => invoke<CodingStatus>('coding_status', { folder })
 /** Null fields mean the OS has no such permission (not macOS). */
 export type Permissions = { accessibility: boolean | null; screen_recording: boolean | null }
 export const computerPermissions = () => invoke<Permissions>('computer_permissions')
-export const openPrivacyPane = (pane: 'accessibility' | 'screen' | 'microphone') => invoke<void>('open_privacy_pane', { pane })
+export const openPrivacyPane = (pane: 'accessibility' | 'screen' | 'microphone' | 'files') => invoke<void>('open_privacy_pane', { pane })
 
 /** An approval or question from a background turn, answered with `respond(id, ...)`. */
 export type BackgroundPrompt = { id: string; event: AgentEvent }
@@ -247,6 +251,10 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   remember: ['Suggested memory', 'fact'],
   write_file: ['Wrote', 'path'],
   patch: ['Edited', 'path'],
+  delete_path: ['Deleted', 'path'],
+  move_path: ['Moved', 'from'],
+  copy_path: ['Copied', 'from'],
+  make_folder: ['Created folder', 'path'],
   search_files: ['Searched files', 'query'],
   terminal: ['Ran', 'command'],
   process: ['Process', 'action'],

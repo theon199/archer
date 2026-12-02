@@ -37,7 +37,7 @@ pub trait Tool: Send + Sync {
 
 /// Permission groups as shown in Settings: (id, label).
 pub const GROUPS: &[(&str, &str)] = &[
-    ("files", "Read, search and edit files in approved folders, and read git status, diffs and logs (you approve each edit)"),
+    ("files", "Read and search files in approved folders; create, edit, move, copy and delete them in writable folders; read git status, diffs and logs"),
     ("terminal", "Run commands and scripts, read the terminal pane and use the preview pane (you approve each command)"),
     ("notes", "Create and search notes"),
     ("web", "Search the web and fetch public pages"),
@@ -111,6 +111,8 @@ pub struct ToolConfig {
     pub computer: Option<Arc<dyn computer::Driver>>,
     /// Chats where desktop control was allowed for the rest of the chat.
     pub computer_allowed: Arc<Mutex<std::collections::HashSet<i64>>>,
+    /// How much file changes, commands and scripts ask first.
+    pub permission_mode: safety::PermissionMode,
 }
 
 impl ToolConfig {
@@ -153,6 +155,7 @@ impl Registry {
             settings_dir: config.settings_dir.clone(),
             checkpoint: config.checkpoint.clone(),
             auto_write_root: config.auto_write_root.clone(),
+            mode: config.permission_mode,
         });
         if let Some(dir) = &config.skills_dir {
             tools.push(Box::new(crate::skills::SkillView { dir: dir.clone(), disabled: config.disabled_skills.clone() }));
@@ -182,7 +185,11 @@ impl Registry {
             tools.push(Box::new(files::ReadFile { roots: roots.clone() }));
             tools.push(Box::new(files::SearchFiles { roots: roots.clone() }));
             tools.push(Box::new(files::WriteFile { roots: writable.clone(), guard: guard.clone() }));
-            tools.push(Box::new(files::Patch { roots: writable, guard: guard.clone() }));
+            tools.push(Box::new(files::Patch { roots: writable.clone(), guard: guard.clone() }));
+            tools.push(Box::new(files::DeletePath { roots: writable.clone(), guard: guard.clone() }));
+            tools.push(Box::new(files::MovePath { roots: writable.clone(), guard: guard.clone() }));
+            tools.push(Box::new(files::CopyPath { read: roots.clone(), write: writable.clone(), guard: guard.clone() }));
+            tools.push(Box::new(files::MakeFolder { roots: writable, guard: guard.clone() }));
             for kind in [git::Kind::Status, git::Kind::Diff, git::Kind::Log] {
                 tools.push(Box::new(git::Git { kind, roots: roots.clone(), working_folder: config.working_folder.clone() }));
             }

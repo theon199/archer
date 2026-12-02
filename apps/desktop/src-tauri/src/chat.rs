@@ -309,6 +309,10 @@ pub(crate) async fn run_turn(
     tool_config.processes = Some(state.processes.clone());
     tool_config.hooks = settings.hooks.clone();
     tool_config.disabled_skills = settings.disabled_skills.clone();
+    if conversation.kind == "scheduled" {
+        // Unattended runs keep their own per-task pre-approvals, whatever the global mode.
+        tool_config.permission_mode = Default::default();
+    }
     if coding {
         tool_config.coding = true;
         tool_config.auto_write_root = folder.clone();
@@ -644,6 +648,7 @@ pub fn open_privacy_pane(pane: String) -> Result<(), String> {
         "accessibility" => PANE_ACCESSIBILITY,
         "screen" => PANE_SCREEN_RECORDING,
         "microphone" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        "files" => "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
         _ => return Err(format!("unknown pane `{pane}`")),
     };
     if !cfg!(target_os = "macos") {
