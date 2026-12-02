@@ -36,6 +36,13 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 - [x] Browser safety: http(s) only, no typing into password fields, approval for submit or purchase-looking clicks, every action journaled with its URL
 - [x] Image input: paste, drop and screen capture in the composer, thumbnails, OpenAI image content parts, "Model accepts images" toggle
 - [x] `vision_analyze` (main model or a separate vision endpoint) and the approval-gated `screenshot` tool
+- [x] Coding mode per chat: tight toolset, direct edits inside the project folder with checkpoints and a Files changed panel, Docker sandbox for commands when Docker runs, sandbox badge, per-chat extra tool groups
+- [x] Voice: push-to-talk mic, hands-free mode, spoken replies, whisper.cpp or API transcription, Piper or API speech, `text_to_speech` tool
+- [x] Wake word listener (openWakeWord through a bundled Python script) with a sidebar indicator
+- [x] `x_search` through xAI's Responses API
+- [x] Desktop control tool group with approvals, "Allow for this chat", password-field refusal and macOS permission checks
+- [x] Cloud presets (OpenRouter, OpenAI, Anthropic) for the fallback list
+- [x] `make setup` guided walkthrough (`crates/archer-setup`), see docs/owner-setup.md
 
 ## To verify with real services
 
@@ -54,6 +61,16 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 - [ ] Screen capture from the app on each platform: the macOS `screencapture` command was run on its own, not from the packaged app (which needs Screen Recording permission); Windows and Linux capture are untested
 - [ ] Paste, drop and Capture clicked through in the running Tauri app (checked rendering in the Vite UI with mocked data only)
 
+Goal 5 features below were built and tested against mock servers and fakes only. None is a verified integration yet.
+
+- [ ] Voice round trip in the running app: speak, get a transcript, hear the reply (whisper.cpp, Piper and the speech API are mock-tested; the WAV recorder and mic permission are untested in the Tauri webview)
+- [ ] Wake word triggers reliably and does not fire on normal speech (the Python listener has not run against a real model or microphone)
+- [ ] `x_search` against the real xAI API with a real key (request shape follows xAI's docs; mock-tested only)
+- [ ] One desktop-control task in a real app on macOS (enigo input, the AXSecureTextField check and the permission checks are untested on real hardware; Windows and Linux paths are untested)
+- [ ] One coding-mode task in a real project with commands running in Docker, then a rollback (Docker argument building is unit-tested; no container has been run from the app)
+- [ ] Cloud presets answering as fallbacks with real keys
+- [ ] `make setup` run by the owner end to end with real keys and downloads (the walkthrough ran with every step skipped; key checks are mock-tested)
+
 ## Later
 
-Peak UI pass (design system, motion, command palette), code signing and auto-update, importing data from the old service. Voice, devices and multi-user remain future scope.
+Peak UI pass (design system, motion, command palette), code signing and auto-update, importing data from the old service. Devices and multi-user remain future scope.

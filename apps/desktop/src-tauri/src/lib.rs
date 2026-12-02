@@ -3,6 +3,8 @@ mod chat;
 mod mcp;
 mod pane;
 mod preview;
+mod voice;
+mod wake;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,6 +26,10 @@ struct SettingsView {
     has_api_key: bool,
     has_tavily_key: bool,
     has_vision_key: bool,
+    has_xai_key: bool,
+    has_speech_key: bool,
+    /// One-click cloud endpoints: (id, name, base URL, suggested model).
+    cloud_presets: &'static [(&'static str, &'static str, &'static str, &'static str)],
     /// Every tool group, for the toggles: (id, label).
     tool_groups: &'static [(&'static str, &'static str)],
     notes_dir: PathBuf,
@@ -48,6 +54,11 @@ struct SettingsInput {
     /// Key for the separate vision endpoint; same convention as `api_key`.
     #[serde(default)]
     vision_key: Option<String>,
+    /// Same convention as `api_key`.
+    #[serde(default)]
+    xai_key: Option<String>,
+    #[serde(default)]
+    speech_key: Option<String>,
     /// Fallback endpoint id to key; same convention as `api_key` per entry.
     #[serde(default)]
     fallback_keys: HashMap<String, String>,
@@ -85,6 +96,9 @@ fn view(app: &AppHandle, settings: Settings) -> Result<SettingsView, String> {
         has_api_key: config::load_api_key()?.is_some(),
         has_tavily_key: config::load_tavily_key()?.is_some(),
         has_vision_key: config::load_vision_key()?.is_some(),
+        has_xai_key: config::load_secret(config::XAI_USER)?.is_some(),
+        has_speech_key: config::load_secret(config::SPEECH_USER)?.is_some(),
+        cloud_presets: config::CLOUD_PRESETS,
         tool_groups: GROUPS,
         notes_dir: notes_dir(app)?,
         fallback_keys,
@@ -113,6 +127,12 @@ fn save_settings(app: AppHandle, input: SettingsInput) -> Result<SettingsView, S
     if let Some(key) = &input.vision_key {
         config::store_vision_key(key)?;
     }
+    if let Some(key) = &input.xai_key {
+        config::store_secret(config::XAI_USER, key)?;
+    }
+    if let Some(key) = &input.speech_key {
+        config::store_secret(config::SPEECH_USER, key)?;
+    }
     for (id, key) in &input.fallback_keys {
         if settings.fallback_endpoints.iter().any(|f| f.id == *id) {
             config::store_endpoint_key(id, key)?;
@@ -125,6 +145,10 @@ fn save_settings(app: AppHandle, input: SettingsInput) -> Result<SettingsView, S
     }
     settings.save(&config_dir(&app)?).map_err(|e| format!("could not save settings: {e}"))?;
     mcp::apply(&app, settings.enabled_tools.iter().any(|t| t == "mcp"), &settings.mcp_servers);
+    let old_wake = (old.wake_word, &old.wake_word_model, old.wake_word_threshold);
+    if old_wake != (settings.wake_word, &settings.wake_word_model, settings.wake_word_threshold) {
+        wake::apply(&app, &settings);
+    }
     view(&app, settings)
 }
 
@@ -164,6 +188,7 @@ pub fn run() {
                 processes: Arc::new(ProcessManager::default()),
                 prompts: Default::default(),
                 activity: Default::default(),
+                computer_allowed: Default::default(),
             });
             let runner = Arc::new(background::DesktopRunner { app: app.handle().clone() });
             app.manage(archer_core::subagents::Subagents::new(store, runner));
@@ -171,8 +196,10 @@ pub fn run() {
             app.manage(mcp::McpState::default());
             app.manage(Arc::new(archer_core::tools::browser::Browser::new(dir.join("browser-profile"), dir.join("captures"))));
             // A broken settings file shouldn't stop the app; Settings will show the error.
+            app.manage(wake::WakeState::default());
             if let Ok(settings) = Settings::load(&config_dir(app.handle())?) {
                 mcp::apply(app.handle(), settings.enabled_tools.iter().any(|t| t == "mcp"), &settings.mcp_servers);
+                wake::apply(app.handle(), &settings);
             }
             Ok(())
         })
@@ -235,6 +262,14 @@ pub fn run() {
             background::delete_skill,
             background::set_skill_enabled,
             background::export_chats,
+            chat::set_mode,
+            chat::coding_status,
+            chat::computer_permissions,
+            chat::open_privacy_pane,
+            voice::voice_status,
+            voice::transcribe,
+            voice::speak,
+            wake::wake_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Archer")
@@ -244,6 +279,7 @@ pub fn run() {
                 app.state::<chat::ChatState>().processes.kill_all();
                 app.state::<Arc<pane::Panes>>().kill_all();
                 app.state::<Arc<archer_core::tools::browser::Browser>>().shutdown();
+                wake::stop(app);
             }
         });
 }

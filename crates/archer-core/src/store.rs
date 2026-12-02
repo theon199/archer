@@ -29,9 +29,11 @@ pub struct Conversation {
     pub preapproved: Vec<String>,
     /// Persona name; `None` uses the default from Settings.
     pub persona: Option<String>,
+    /// `chat`, or `coding` for the focused coding harness.
+    pub mode: String,
 }
 
-const CONVERSATION_COLUMNS: &str = "id, title, updated_at, working_folder, kind, parent_id, tool_groups, preapproved, persona";
+const CONVERSATION_COLUMNS: &str = "id, title, updated_at, working_folder, kind, parent_id, tool_groups, preapproved, persona, mode";
 
 fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
     let groups: Option<String> = r.get(6)?;
@@ -46,6 +48,7 @@ fn conversation_row(r: &rusqlite::Row) -> Result<Conversation> {
         tool_groups: groups.and_then(|g| serde_json::from_str(&g).ok()),
         preapproved: serde_json::from_str(&preapproved).unwrap_or_default(),
         persona: r.get(8)?,
+        mode: r.get(9)?,
     })
 }
 
@@ -228,6 +231,8 @@ const MIGRATIONS: &[&str] = &[
      );",
     // 6: images pasted into a user message, as a JSON array of data URLs.
     "ALTER TABLE messages ADD COLUMN images TEXT NOT NULL DEFAULT '[]';",
+    // 7: coding harness mode per chat.
+    "ALTER TABLE conversations ADD COLUMN mode TEXT NOT NULL DEFAULT 'chat';",
 ];
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -348,6 +353,12 @@ impl Store {
             params![title_from(new.title), now, new.kind, new.parent_id, new.working_folder, groups, pre],
         )?;
         Ok(self.conversation(self.db.last_insert_rowid())?.expect("just inserted"))
+    }
+
+    /// Switches a chat between `chat` and `coding`, with the tool groups it may use (`None` for all).
+    pub fn set_mode(&self, id: i64, mode: &str, tool_groups: Option<&[String]>) -> Result<()> {
+        let groups = tool_groups.map(|g| serde_json::to_string(g).expect("groups serialize"));
+        self.db.execute("UPDATE conversations SET mode = ?2, tool_groups = ?3 WHERE id = ?1", params![id, mode, groups]).map(drop)
     }
 
     pub fn set_persona(&self, id: i64, persona: Option<&str>) -> Result<()> {

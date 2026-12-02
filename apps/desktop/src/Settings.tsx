@@ -37,7 +37,38 @@ export type SettingsView = {
   persona_file: string
   has_persona_file: boolean
   skills_dir: string
+  stt: '' | 'local' | 'api'
+  whisper_model: string
+  whisper_bin: string
+  tts: '' | 'local' | 'api'
+  piper_voice: string
+  piper_bin: string
+  speech_base_url: string
+  stt_model: string
+  tts_model: string
+  tts_voice: string
+  hands_free: boolean
+  speak_replies: boolean
+  wake_word: boolean
+  wake_word_model: string
+  wake_word_threshold: number
+  x_search_model: string
+  docker_image: string
+  has_xai_key: boolean
+  has_speech_key: boolean
+  /** (id, name, base URL, suggested model) */
+  cloud_presets: [string, string, string, string][]
 }
+/** The voice, wake word, X search and coding fields, edited as one object. */
+type Extras = Pick<
+  SettingsView,
+  | 'stt' | 'whisper_model' | 'whisper_bin' | 'tts' | 'piper_voice' | 'piper_bin' | 'speech_base_url' | 'stt_model' | 'tts_model'
+  | 'tts_voice' | 'hands_free' | 'speak_replies' | 'wake_word' | 'wake_word_model' | 'wake_word_threshold' | 'x_search_model' | 'docker_image'
+>
+const EXTRA_KEYS: (keyof Extras)[] = [
+  'stt', 'whisper_model', 'whisper_bin', 'tts', 'piper_voice', 'piper_bin', 'speech_base_url', 'stt_model', 'tts_model', 'tts_voice',
+  'hands_free', 'speak_replies', 'wake_word', 'wake_word_model', 'wake_word_threshold', 'x_search_model', 'docker_image',
+]
 export type AllowRule = { prefix: string; folder: string | null }
 export type FallbackEndpoint = { id: string; name: string; base_url: string; model: string }
 export type Persona = { name: string; prompt: string }
@@ -83,6 +114,16 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
   const [personas, setPersonas] = useState(initial.personas)
   const [defaultPersona, setDefaultPersona] = useState(initial.default_persona)
   const [hooks, setHooks] = useState(initial.hooks)
+  const [extras, setExtras] = useState<Extras>(() => Object.fromEntries(EXTRA_KEYS.map((k) => [k, initial[k]])) as Extras)
+  const setExtra = <K extends keyof Extras>(k: K, v: Extras[K]) => setExtras((e) => ({ ...e, [k]: v }))
+  const [xaiKey, setXaiKey] = useState<string | null>(null)
+  const [speechKey, setSpeechKey] = useState<string | null>(null)
+  const [perms, setPerms] = useState<api.Permissions | null>(null)
+  const [coding, setCoding] = useState<api.CodingStatus | null>(null)
+  useEffect(() => {
+    api.computerPermissions().then(setPerms, () => {})
+    api.codingStatus(null).then(setCoding, () => {})
+  }, [])
   const [mcp, setMcp] = useState<api.McpStatus | null>(null)
   const [test, setTest] = useState<TestState>({ kind: 'idle' })
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -132,6 +173,9 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
     default_persona: defaultPersona,
     hooks,
     disabled_skills: initial.disabled_skills,
+    ...extras,
+    xai_key: xaiKey,
+    speech_key: speechKey,
   })
 
   async function pick(list: string[], set: (l: string[]) => void, title: string) {
@@ -226,6 +270,7 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
             keys={fallbackKeys}
             onKeys={setFallbackKeys}
             stored={initial.fallback_keys}
+            presets={initial.cloud_presets}
           />
 
           <label className="field">
@@ -383,6 +428,54 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
             <input value={browserPath} onChange={(e) => setBrowserPath(e.target.value)} placeholder="Found automatically" spellCheck={false} />
           </label>
 
+          <VoiceFields
+            extras={extras}
+            set={setExtra}
+            speechKey={speechKey}
+            onSpeechKey={setSpeechKey}
+            hasSpeechKey={initial.has_speech_key}
+            mac={perms?.accessibility !== null && perms !== null}
+          />
+
+          <SecretField
+            label="xAI API key (X search)"
+            value={xaiKey}
+            onChange={setXaiKey}
+            stored={initial.has_xai_key}
+            hint="Optional. Adds an x_search tool (with the web tools) that searches posts on X. Get a key at console.x.ai."
+          />
+          {(initial.has_xai_key || (xaiKey ?? '') !== '') && (
+            <label className="field">
+              <span>X search model</span>
+              <input value={extras.x_search_model} onChange={(e) => setExtra('x_search_model', e.target.value)} spellCheck={false} />
+            </label>
+          )}
+
+          <div className="field">
+            <span>Desktop control</span>
+            <small>
+              Turn on "Control the mouse, keyboard and apps" under Tools to let the model click, type and switch apps. Every action
+              asks first unless you choose Allow for this chat, and it never types into password fields.
+            </small>
+            {perms && perms.accessibility !== null && (
+              <div className="perm-list">
+                <PermissionRow label="Accessibility" granted={perms.accessibility} onOpen={() => void api.openPrivacyPane('accessibility')} />
+                <PermissionRow label="Screen Recording" granted={perms.screen_recording} onOpen={() => void api.openPrivacyPane('screen')} />
+              </div>
+            )}
+          </div>
+
+          <label className="field">
+            <span>Coding mode sandbox image</span>
+            <input value={extras.docker_image} onChange={(e) => setExtra('docker_image', e.target.value)} spellCheck={false} />
+            <small>
+              {coding?.sandboxed
+                ? 'Docker is running: in coding mode, commands in the project run in this image with only the project folder mounted. '
+                : `${coding?.docker_note ?? 'Checking Docker…'} Without it, coding mode still works but each command asks first. `}
+              The default image is large (several GB, pulled on first use); smaller ones like rust:1, node:22 or python:3.12 work too.
+            </small>
+          </label>
+
           <HookList items={hooks} onChange={setHooks} events={initial.hook_events} />
 
           <label className="field">
@@ -426,6 +519,7 @@ function FallbackList(props: {
   keys: Record<string, string>
   onKeys: (k: Record<string, string>) => void
   stored: string[]
+  presets: [string, string, string, string][]
 }) {
   const { items, onChange, keys, onKeys } = props
   const update = (i: number, patch: Partial<FallbackEndpoint>) => onChange(items.map((f, j) => (j === i ? { ...f, ...patch } : f)))
@@ -475,10 +569,18 @@ function FallbackList(props: {
         >
           Add fallback…
         </button>
+        {props.presets
+          .filter(([id]) => !items.some((f) => f.id === id))
+          .map(([id, name, base_url, model]) => (
+            <button key={id} type="button" className="btn ghost small-btn" onClick={() => onChange([...items, { id, name, base_url, model }])}>
+              + {name}
+            </button>
+          ))}
       </div>
       <small>
         If the main endpoint refuses the connection, times out, or answers 5xx or 429, the turn is retried on these in order, and the
-        chat says which one answered. The main API key field also takes several comma-separated keys.
+        chat says which one answered. The main API key field also takes several comma-separated keys. The OpenRouter, OpenAI and
+        Anthropic buttons are optional cloud presets: each needs its own key, and Archer works fully without them.
       </small>
     </div>
   )
@@ -633,6 +735,152 @@ function SecretField(props: {
       </div>
       <small>{value === '' && stored ? 'The saved key will be removed when you save.' : props.hint}</small>
     </label>
+  )
+}
+
+function PermissionRow({ label, granted, onOpen }: { label: string; granted: boolean | null; onOpen: () => void }) {
+  return (
+    <div className="row perm-row">
+      <span className={granted ? 'status ok flush' : 'status warn flush'}>
+        {label}: {granted ? 'allowed' : 'not allowed yet'}
+      </span>
+      {!granted && (
+        <button type="button" className="btn ghost small-btn" onClick={onOpen}>
+          Open System Settings
+        </button>
+      )}
+    </div>
+  )
+}
+
+/** A file path with a Choose button. */
+function PathField(props: { label: string; value: string; onChange: (v: string) => void; placeholder: string; hint?: string }) {
+  async function choose() {
+    const picked = await pickFolder({ directory: false, multiple: false, title: props.label })
+    if (typeof picked === 'string') props.onChange(picked)
+  }
+  return (
+    <label className="field">
+      <span>{props.label}</span>
+      <div className="row">
+        <input value={props.value} onChange={(e) => props.onChange(e.target.value)} placeholder={props.placeholder} spellCheck={false} />
+        <button type="button" className="btn ghost" onClick={() => void choose()}>
+          Choose…
+        </button>
+      </div>
+      {props.hint && <small>{props.hint}</small>}
+    </label>
+  )
+}
+
+function VoiceFields(props: {
+  extras: Extras
+  set: <K extends keyof Extras>(k: K, v: Extras[K]) => void
+  speechKey: string | null
+  onSpeechKey: (v: string | null) => void
+  hasSpeechKey: boolean
+  mac: boolean
+}) {
+  const { extras: e, set } = props
+  const api_ = e.stt === 'api' || e.tts === 'api'
+  return (
+    <div className="field voice-fields">
+      <span>Voice</span>
+      <small>
+        Off until set up. Run <code>make setup</code> for a guided walkthrough with model downloads, or fill these in.
+        {props.mac && (
+          <>
+            {' '}
+            <button type="button" className="link-btn" onClick={() => void api.openPrivacyPane('microphone')}>
+              Microphone permission
+            </button>
+          </>
+        )}
+      </small>
+      <label className="field">
+        <span>Speech to text</span>
+        <select className="folder-select" value={e.stt} onChange={(x) => set('stt', x.target.value as Extras['stt'])}>
+          <option value="">Off</option>
+          <option value="local">Local (whisper.cpp)</option>
+          <option value="api">OpenAI-compatible API</option>
+        </select>
+      </label>
+      {e.stt === 'local' && (
+        <>
+          <PathField label="whisper.cpp model" value={e.whisper_model} onChange={(v) => set('whisper_model', v)} placeholder="ggml-base.en.bin" />
+          <label className="field">
+            <span>whisper.cpp program (optional)</span>
+            <input value={e.whisper_bin} onChange={(x) => set('whisper_bin', x.target.value)} placeholder="whisper-cli on PATH" spellCheck={false} />
+            <small>macOS: brew install whisper-cpp. Elsewhere, build it from github.com/ggml-org/whisper.cpp.</small>
+          </label>
+        </>
+      )}
+      <label className="field">
+        <span>Spoken replies</span>
+        <select className="folder-select" value={e.tts} onChange={(x) => set('tts', x.target.value as Extras['tts'])}>
+          <option value="">Off</option>
+          <option value="local">Local (Piper)</option>
+          <option value="api">OpenAI-compatible API</option>
+        </select>
+      </label>
+      {e.tts === 'local' && (
+        <>
+          <PathField label="Piper voice (.onnx)" value={e.piper_voice} onChange={(v) => set('piper_voice', v)} placeholder="en_US-lessac-medium.onnx" hint="Keep its .onnx.json next to it." />
+          <label className="field">
+            <span>Piper program (optional)</span>
+            <input value={e.piper_bin} onChange={(x) => set('piper_bin', x.target.value)} placeholder="piper on PATH" spellCheck={false} />
+            <small>Install with python3 -m pip install piper-tts.</small>
+          </label>
+        </>
+      )}
+      {api_ && (
+        <>
+          <label className="field">
+            <span>Speech endpoint</span>
+            <input value={e.speech_base_url} onChange={(x) => set('speech_base_url', x.target.value)} placeholder="https://api.openai.com/v1" spellCheck={false} />
+            <small>Uses /audio/transcriptions and /audio/speech.</small>
+          </label>
+          <SecretField label="Speech API key" value={props.speechKey} onChange={props.onSpeechKey} stored={props.hasSpeechKey} hint="Stored in your OS keychain." />
+          <div className="row">
+            {e.stt === 'api' && <input value={e.stt_model} onChange={(x) => set('stt_model', x.target.value)} aria-label="Transcription model" placeholder="whisper-1" />}
+            {e.tts === 'api' && <input value={e.tts_model} onChange={(x) => set('tts_model', x.target.value)} aria-label="Speech model" placeholder="tts-1" />}
+            {e.tts === 'api' && <input value={e.tts_voice} onChange={(x) => set('tts_voice', x.target.value)} aria-label="Voice" placeholder="alloy" />}
+          </div>
+        </>
+      )}
+      {e.stt !== '' && (
+        <label className="toggle">
+          <input type="checkbox" checked={e.hands_free} onChange={(x) => set('hands_free', x.target.checked)} />
+          Hands-free: stop when I pause, and listen again after each spoken reply
+        </label>
+      )}
+      {e.tts !== '' && (
+        <label className="toggle">
+          <input type="checkbox" checked={e.speak_replies} onChange={(x) => set('speak_replies', x.target.checked)} />
+          Read replies aloud when I talk
+        </label>
+      )}
+      <label className="toggle">
+        <input type="checkbox" checked={e.wake_word} onChange={(x) => set('wake_word', x.target.checked)} />
+        Wake word ("Hey Archer") opens voice mode
+      </label>
+      {e.wake_word && (
+        <>
+          <PathField
+            label="openWakeWord model"
+            value={e.wake_word_model}
+            onChange={(v) => set('wake_word_model', v)}
+            placeholder="hey_archer.onnx"
+            hint="Listens locally with Python 3 (python3 -m pip install openwakeword sounddevice). A custom model is needed for 'Hey Archer'; a stock phrase works meanwhile."
+          />
+          <label className="field">
+            <span>Sensitivity threshold ({e.wake_word_threshold.toFixed(2)})</span>
+            <input type="range" min={0.1} max={0.95} step={0.05} value={e.wake_word_threshold} onChange={(x) => set('wake_word_threshold', Number(x.target.value))} />
+            <small>Raise it if the wake word fires on normal speech, lower it if it misses you.</small>
+          </label>
+        </>
+      )}
+    </div>
   )
 }
 

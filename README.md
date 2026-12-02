@@ -32,14 +32,23 @@ A private, local-first assistant as a native desktop app for macOS, Windows and 
 - **Personas**: named system prompt blocks (two are seeded), a default in Settings, a switcher in each chat's header and `/persona <name>`. A `PERSONA.md` in the app config folder is added to every chat.
 - **Provider fallback**: extra endpoints in Settings, tried in order when the main one refuses the connection, does not answer within 120 seconds, or returns 5xx or 429. The chat shows which endpoint answered. Any endpoint's key field takes several comma-separated keys; on a 429 the next key is tried first, and the rate-limited key stays skipped on later turns.
 - **Export** (sidebar): the open chat or all chats as Markdown, or as JSONL with one message per line (role, content, tool calls, tool call id).
+- **Coding mode** (the Chat / Coding mode switch in a chat's header): a focused coding agent with a small system prompt and only read, write, patch, search, terminal and git tools (add other groups back per chat from the Tools chip). Inside the chat's project folder, writes and patches apply at once with no card; each turn's checkpoint is the safety net, listed in a running "Files changed" panel with one-click roll back. When Docker is running, terminal commands in the project run in a throwaway container with only the project folder mounted (image in Settings, default `mcr.microsoft.com/devcontainers/universal:2`), so they need no approval; without Docker they keep their approval card. The header shows the project, branch and a badge saying whether commands are sandboxed or on the host. The deny list and writable folders still apply.
+- **Voice** (optional, off until set up): a mic button in the composer for push-to-talk, an optional hands-free mode that stops when you pause and listens again after a spoken reply, and spoken replies. Speech to text runs locally with a whisper.cpp model file or through an OpenAI-compatible `/audio/transcriptions` endpoint; replies are spoken by a local Piper voice or `/audio/speech`. A `text_to_speech` tool saves audio files (the "voice" group).
+- **Wake word** (optional): while on, a bundled Python listener using openWakeWord and a model file you choose listens locally and opens voice mode when it hears the phrase. The sidebar shows when it is listening. "Hey Archer" needs a custom-trained model; a stock phrase works meanwhile.
+- **X search** (optional): an `x_search` tool through xAI's Responses API, offered only when an xAI key is saved.
+- **Desktop control** (optional, off by default): `computer_screenshot`, `computer_click`, `computer_drag`, `computer_scroll`, `computer_type`, `computer_key`, `computer_list_apps` and `computer_focus_app`, using enigo for input. Every action shows a card unless you choose "Allow for this chat", and typing or pasting into a password field is refused (checked on macOS and Windows; on Linux Archer cannot tell, so typing always shows the card). Settings shows whether macOS has granted Accessibility and Screen Recording, with buttons to open those panes.
+- **Cloud presets** (optional): one-click OpenRouter, OpenAI and Anthropic entries for the fallback list, each with its own key. Archer works fully without them.
 
 Settings are stored in the app's config folder. API keys go in the OS keychain.
+
+**Setup:** run `make setup` (or `scripts/setup.ps1` on Windows) for a guided walkthrough of the model endpoint, keys, voice, wake word, X search, desktop control, Docker and cloud presets. See [docs/owner-setup.md](docs/owner-setup.md).
 
 The deny list is a guard rail against obvious accidents, not a sandbox: an approved command runs with your user's permissions. Read the approval card before approving.
 
 ## Layout
 
 - `crates/archer-core`: the agent runtime (model client, agent loop, tools, MCP, SQLite store). No UI code, so a CLI or server could reuse it.
+- `crates/archer-setup`: the `make setup` walkthrough, reusing archer-core's settings and keychain code.
 - `apps/desktop`: the Tauri v2 shell (`src-tauri`) and React UI (`src`).
 - `.github/workflows/desktop.yml`: CI that tests and builds unsigned bundles for all three platforms.
 
@@ -48,6 +57,7 @@ The deny list is a guard rail against obvious accidents, not a sandbox: an appro
 Needs Rust (stable), Node 22 and pnpm 10. On Linux, also the [Tauri system packages](https://v2.tauri.app/start/prerequisites/).
 
 ```bash
+make setup  # guided setup of keys, models and permissions
 make dev    # run with hot reload
 make test   # Rust tests
 make build  # release bundle for this OS

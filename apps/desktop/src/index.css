@@ -449,3 +449,48 @@ button, input, textarea { font: inherit; color: inherit; }
   height: 32px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--border);
   background: var(--surface); color: var(--fg); font: inherit;
 }
+
+/* ---------- coding mode ---------- */
+.chat-body { flex: 1; min-height: 0; display: flex; }
+.chat-body .messages { flex: 1; min-width: 0; }
+.chat.coding .thread { max-width: 900px; padding: 16px 16px 12px; gap: 14px; }
+.changes-panel {
+  width: 340px; flex: none; overflow-y: auto; border-left: 1px solid var(--border); padding: 12px; display: grid;
+  align-content: start; gap: 10px;
+}
+.changes-title { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.mode-btn.on { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+.sandbox-badge.ok { color: var(--ok); border-color: var(--ok); }
+.sandbox-badge.warn { color: var(--warn); border-color: var(--warn); }
+.extra-tools { position: relative; }
+.extra-tools summary { cursor: pointer; list-style: none; }
+.extra-tools summary::-webkit-details-marker { display: none; }
+.extra-tools-menu {
+  position: absolute; z-index: 5; top: 26px; left: 0; width: 300px; padding: 10px; display: grid; gap: 6px;
+  border: 1px solid var(--border); border-radius: 9px; background: var(--surface); box-shadow: 0 6px 24px rgb(0 0 0 / 0.12);
+}
+.extra-tools-menu p { margin: 0; }
+.coding-note { padding: 6px 16px; border-bottom: 1px solid var(--border); color: var(--warn); }
+@media (max-width: 900px) {
+  .changes-panel { display: none; }
+}
+
+/* voice */
+.voice { position: relative; display: inline-flex; align-items: center; }
+.mic-btn { position: relative; width: 36px; padding: 0; display: grid; place-items: center; }
+.mic-btn.listening { color: var(--error); border-color: var(--error); }
+.mic-live {
+  position: absolute; inset: -3px; border-radius: inherit; border: 2px solid var(--error); opacity: 0.6;
+  animation: mic-pulse 1.2s ease-out infinite;
+}
+@keyframes mic-pulse { from { transform: scale(0.9); opacity: 0.7; } to { transform: scale(1.25); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .mic-live { animation: none; } }
+.voice-error { position: absolute; bottom: 42px; right: 0; width: 260px; padding: 6px 8px; border-radius: 7px; background: var(--surface); border: 1px solid var(--border); color: var(--error); }
+.wake-indicator { display: flex; align-items: center; gap: 6px; padding: 4px 10px; color: var(--muted); }
+.wake-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.wake-indicator.on { color: var(--fg); }
+.wake-indicator.on .wake-dot { background: var(--error); animation: mic-pulse 1.6s ease-out infinite alternate; }
+@media (prefers-reduced-motion: reduce) { .wake-indicator.on .wake-dot { animation: none; } }
+.voice-fields { gap: 8px; }
+.perm-list { display: grid; gap: 4px; }
+.perm-row { align-items: center; }

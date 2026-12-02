@@ -4,6 +4,7 @@
 
 pub mod browser;
 pub mod code;
+pub mod computer;
 pub mod files;
 pub mod git;
 pub mod memory;
@@ -12,7 +13,9 @@ pub mod safety;
 pub mod session;
 pub mod terminal;
 pub mod vision;
+pub mod voice;
 pub mod web;
+pub mod xsearch;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -42,7 +45,12 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("mcp", "Use tools from MCP servers"),
     ("browser", "Drive a local Chrome, Chromium, Brave or Edge (you approve submit or purchase clicks and scripts)"),
     ("vision", "Look at images with the vision model and capture the screen (you approve each capture)"),
+    ("voice", "Save speech to audio files with text_to_speech (needs spoken replies set up below)"),
+    ("computer", "Control the mouse, keyboard and apps on this computer (you approve each action; off until you turn it on)"),
 ];
+
+/// Groups that start off on a new install: they act outside the app.
+pub const DEFAULT_OFF: &[&str] = &["computer"];
 
 #[derive(Default)]
 pub struct ToolConfig {
@@ -86,6 +94,20 @@ pub struct ToolConfig {
     pub vision_client: Option<crate::llm::ChatClient>,
     /// Where screenshots are saved. Enables `screenshot` (with a host).
     pub captures_dir: Option<PathBuf>,
+    /// Coding harness: a tight toolset (no scripts, skills or questions) and,
+    /// with `auto_write_root`, edits inside the project apply without a card.
+    pub coding: bool,
+    pub auto_write_root: Option<PathBuf>,
+    /// Coding mode with Docker running: terminal commands in the project run in a container.
+    pub sandbox: Option<terminal::Sandbox>,
+    /// Enables `text_to_speech` (with the `voice` group), saving into the folder.
+    pub tts: Option<(voice::Tts, PathBuf)>,
+    /// Enables `x_search` (with the `web` group): xAI key and model.
+    pub xai: Option<(String, String)>,
+    /// Enables the `computer` group's tools.
+    pub computer: Option<Arc<dyn computer::Driver>>,
+    /// Chats where desktop control was allowed for the rest of the chat.
+    pub computer_allowed: Arc<Mutex<std::collections::HashSet<i64>>>,
 }
 
 impl ToolConfig {
@@ -127,6 +149,7 @@ impl Registry {
             conversation_id: config.conversation_id,
             settings_dir: config.settings_dir.clone(),
             checkpoint: config.checkpoint.clone(),
+            auto_write_root: config.auto_write_root.clone(),
         });
         if let Some(dir) = &config.skills_dir {
             tools.push(Box::new(crate::skills::SkillView { dir: dir.clone(), disabled: config.disabled_skills.clone() }));
@@ -162,7 +185,7 @@ impl Registry {
             }
         }
         if on("terminal") {
-            if let Some((program, lang)) = code::detect() {
+            if let Some((program, lang)) = code::detect().filter(|_| !config.coding) {
                 // The script sees the same read-only tools the model has.
                 let mut helpers: Vec<Box<dyn Tool>> = Vec::new();
                 if on("files") {
@@ -180,6 +203,7 @@ impl Registry {
                 guard: guard.clone(),
                 working_folder: config.working_folder.clone(),
                 processes: config.processes.clone(),
+                sandbox: config.sandbox.clone(),
             }));
             if let Some(pm) = &config.processes {
                 tools.push(Box::new(terminal::Process { processes: pm.clone() }));
@@ -206,6 +230,25 @@ impl Registry {
                 tools.push(Box::new(vision::Screenshot { guard: guard.clone(), captures_dir: dir.clone() }));
             }
         }
+        if on("voice") {
+            if let Some((tts, dir)) = &config.tts {
+                tools.push(Box::new(voice::TextToSpeech { tts: tts.clone(), dir: dir.clone() }));
+            }
+        }
+        if on("computer") {
+            if let (Some(driver), Some(dir), Some(_)) = (&config.computer, &config.captures_dir, &config.host) {
+                for kind in computer::KINDS {
+                    tools.push(Box::new(computer::ComputerTool {
+                        kind,
+                        guard: guard.clone(),
+                        captures_dir: dir.clone(),
+                        allowed_chats: config.computer_allowed.clone(),
+                        conversation_id: config.conversation_id,
+                        driver: driver.clone(),
+                    }));
+                }
+            }
+        }
         if on("notes") {
             tools.push(Box::new(notes::CreateNote { dir: config.notes_dir.clone() }));
             tools.push(Box::new(notes::SearchNotes { dir: config.notes_dir.clone() }));
@@ -214,6 +257,9 @@ impl Registry {
             tools.push(Box::new(web::WebFetch));
             if let Some(key) = config.tavily_key.clone() {
                 tools.push(Box::new(web::WebSearch { api_key: key, endpoint: web::TAVILY_URL.into() }));
+            }
+            if let Some((key, model)) = config.xai.clone() {
+                tools.push(Box::new(xsearch::XSearch { api_key: key, model, endpoint: xsearch::XAI_URL.into() }));
             }
         }
         if let Some(store) = &config.store {
@@ -228,7 +274,7 @@ impl Registry {
                 tools.push(Box::new(session::Todo { store: store.clone(), conversation_id: id, host: config.host.clone() }));
             }
         }
-        if let Some(host) = &config.host {
+        if let Some(host) = config.host.as_ref().filter(|_| !config.coding) {
             tools.push(Box::new(session::Clarify { host: host.clone() }));
         }
         tools.extend(extra);

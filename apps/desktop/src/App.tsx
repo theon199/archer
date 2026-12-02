@@ -12,6 +12,7 @@ import Schedules from './Schedules.tsx'
 import Settings, { type SettingsView } from './Settings.tsx'
 import Skills from './Skills.tsx'
 import TerminalPane from './TerminalPane.tsx'
+import { useWakeWord } from './voice.ts'
 
 type PanelName = 'settings' | 'memory' | 'journal' | 'schedules' | 'skills' | 'export'
 
@@ -35,6 +36,12 @@ export default function App() {
   }, [terminalOpen])
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
   const [chatFolder, setChatFolder] = useState<string | null>(null)
+  const [wakeCount, setWakeCount] = useState(0)
+  const wake = useWakeWord(useCallback(() => setWakeCount((n) => n + 1), []))
+  // Coding mode keeps the terminal pane beside the chat.
+  const onCodingChange = useCallback((coding: boolean) => {
+    if (coding) setTerminalOpen(true)
+  }, [])
   const [skillNames, setSkillNames] = useState<string[]>([])
   const loadSkills = useCallback(() => {
     api.listSkills().then((s) => setSkillNames(s.filter((x) => x.enabled).map((x) => x.name)), () => {})
@@ -147,6 +154,12 @@ export default function App() {
           ))}
         </nav>
         <div className="sidebar-foot">
+          {settings?.wake_word && (
+            <div className={`wake-indicator small-text ${wake.listening ? 'on' : 'off'}`} role="status" title={wake.error ?? ''}>
+              <span className="wake-dot" aria-hidden />
+              {wake.listening ? 'Listening for the wake word' : wake.error ? 'Wake word stopped' : 'Starting wake word…'}
+            </div>
+          )}
           <button className="btn ghost nav-btn" onClick={() => setPanel('memory')}>
             Memory
             {pendingMemories > 0 && (
@@ -201,6 +214,9 @@ export default function App() {
               setConversations((cs) => [c, ...cs])
             }}
             onActivity={refresh}
+            wakeCount={wakeCount}
+            onCodingChange={onCodingChange}
+            toolGroups={settings.tool_groups.filter(([id]) => settings.enabled_tools.includes(id))}
           />
         )}
         {/* Stays mounted once opened, so collapsing keeps hidden tabs and scrollback. */}

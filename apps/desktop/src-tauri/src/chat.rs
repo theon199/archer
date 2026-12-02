@@ -47,6 +47,8 @@ pub struct ChatState {
     pub prompts: crate::background::Prompts,
     /// Latest activity line per background conversation, for subagent cards.
     pub activity: Arc<Mutex<HashMap<i64, String>>>,
+    /// Chats where desktop control was allowed for the rest of the chat.
+    pub computer_allowed: Arc<Mutex<std::collections::HashSet<i64>>>,
 }
 
 /// Sends prompts to the chat window over the turn's channel and waits for `respond`.
@@ -284,6 +286,10 @@ pub(crate) async fn run_turn(
     let context_files = folder.as_deref().map(|f| context::load_context_files(f, &roots)).unwrap_or_default();
     let skills_dir = skills_dir(app)?;
     let interactive = conversation.kind == "chat";
+    let coding = conversation.mode == "coding";
+    if coding && folder.is_none() {
+        return Err("Coding mode needs a project folder. Pick one in the chat header (it must be an approved, writable folder).".into());
+    }
 
     let mut tool_config = settings.tool_config(notes_dir(app)?);
     if let Some(groups) = &conversation.tool_groups {
@@ -297,9 +303,25 @@ pub(crate) async fn run_turn(
     tool_config.settings_dir = Some(config_dir(app)?);
     tool_config.processes = Some(state.processes.clone());
     tool_config.hooks = settings.hooks.clone();
-    tool_config.skills_dir = Some(skills_dir.clone());
     tool_config.disabled_skills = settings.disabled_skills.clone();
-    if interactive {
+    if coding {
+        tool_config.coding = true;
+        tool_config.auto_write_root = folder.clone();
+        if archer_core::tools::terminal::docker_status().await.is_ok() {
+            tool_config.sandbox = folder.clone().map(|project| archer_core::tools::terminal::Sandbox { image: settings.docker_image.clone(), project });
+        }
+    } else {
+        tool_config.skills_dir = Some(skills_dir.clone());
+    }
+    if let Ok(tts) = archer_core::tools::voice::tts(&settings) {
+        tool_config.tts = Some((tts, app.path().app_data_dir().map_err(|e| e.to_string())?.join("audio")));
+    }
+    if let Some(key) = config::load_secret(config::XAI_USER)? {
+        tool_config.xai = Some((key, settings.x_search_model.clone()));
+    }
+    tool_config.computer = Some(Arc::new(archer_core::tools::computer::NativeDriver));
+    tool_config.computer_allowed = state.computer_allowed.clone();
+    if interactive && !coding {
         // Only chats the owner started may delegate or schedule; subagents get neither.
         tool_config.subagents = Some(app.state::<Arc<Subagents>>().inner().clone());
         tool_config.runner = Some(Arc::new(crate::background::DesktopRunner { app: app.clone() }));
@@ -308,7 +330,7 @@ pub(crate) async fn run_turn(
     tool_config.captures_dir = Some(captures_dir(app)?);
     tool_config.vision_client = settings.vision_client(config::load_api_key()?)?;
     let mut extra = if tool_config.enabled("mcp") { app.state::<McpState>().hub().tools() } else { vec![] };
-    if tool_config.enabled("terminal") {
+    if tool_config.enabled("terminal") && !coding {
         let roots = Arc::new(roots.clone());
         extra.push(Box::new(ReadTerminal { panes: app.state::<Arc<Panes>>().inner().clone(), processes: state.processes.clone() }));
         for kind in [preview::Kind::Open, preview::Kind::Close, preview::Kind::Read] {
@@ -332,7 +354,9 @@ pub(crate) async fn run_turn(
         tool_config.checkpoint = Some(Arc::new(Checkpoint::new(&state.checkpoints, conversation_id, user_message_id)));
         // Approved memories ride along in the system message; the model never sees pending ones.
         let memories = db(store.active_memories())?;
-        let system = system_message(&PromptContext {
+        let system = if coding {
+            coding_system_message(folder.as_deref().unwrap_or(std::path::Path::new("")), &context_files, tool_config.sandbox.is_some())
+        } else { system_message(&PromptContext {
             about_me: &settings.about_me,
             memories: &memories,
             working_folder: folder.as_deref(),
@@ -345,7 +369,7 @@ pub(crate) async fn run_turn(
                 "scheduled" => Some(SCHEDULED_NOTE),
                 _ => None,
             },
-        });
+        }) };
         let first = !saved.iter().any(|m| m.role == Role::Assistant);
         let mut seen = 0;
         let history = saved.iter().map(|m| {
@@ -396,6 +420,25 @@ pub(crate) async fn run_turn(
         let _ = hooks::run(&settings.hooks, "turn_end", &payload, folder.as_deref()).await;
     }
     Ok(TurnResult { messages, error: outcome.error, stopped: outcome.stopped })
+}
+
+/// Coding mode's small system prompt: the project, its instructions and how commands run.
+fn coding_system_message(project: &std::path::Path, context_files: &[(PathBuf, String)], sandboxed: bool) -> Message {
+    let mut text = format!(
+        "You are Archer in coding mode, a focused coding agent working in {}. Read before you edit, make small exact patches, \
+         run the tests or build after changes, and finish with a short summary of what changed. Edits inside the project apply \
+         immediately and each turn can be rolled back, so do not ask before editing.",
+        project.display()
+    );
+    text.push_str(if sandboxed {
+        "\n\nTerminal commands in the project run in a Docker container that only sees the project folder (mounted at /workspace), so they need no approval."
+    } else {
+        "\n\nTerminal commands run on the owner's machine and each one waits for their approval, so batch related commands."
+    });
+    for (path, content) in context_files {
+        text.push_str(&format!("\n\nProject instructions from {}:\n{}", path.display(), content.trim()));
+    }
+    Message::system(text)
 }
 
 /// What a model that can't see images is told in place of `count` images,
@@ -534,4 +577,72 @@ pub fn set_model(app: AppHandle, model: String) -> Result<(), String> {
     let mut settings = load_settings(&app)?;
     settings.model = model.to_string();
     settings.save(&dir).map_err(|e| format!("could not save settings: {e}"))
+}
+
+/// Groups a coding chat starts with; the owner can add others back per chat.
+const CODING_GROUPS: &[&str] = &["files", "terminal"];
+
+/// Switches a chat between `chat` and `coding`. `tool_groups` (coding only) are
+/// the groups to allow on top of files and terminal.
+#[tauri::command]
+pub fn set_mode(state: State<ChatState>, conversation_id: i64, mode: String, extra_groups: Option<Vec<String>>) -> Result<Conversation, String> {
+    let store = state.store.lock().unwrap();
+    match mode.as_str() {
+        "chat" => db(store.set_mode(conversation_id, "chat", None))?,
+        "coding" => {
+            let mut groups: Vec<String> = CODING_GROUPS.iter().map(|g| g.to_string()).collect();
+            for g in extra_groups.unwrap_or_default() {
+                if archer_core::tools::GROUPS.iter().any(|(id, _)| *id == g) && !groups.contains(&g) {
+                    groups.push(g);
+                }
+            }
+            db(store.set_mode(conversation_id, "coding", Some(&groups)))?
+        }
+        other => return Err(format!("unknown mode `{other}`")),
+    }
+    db(store.conversation(conversation_id))?.ok_or_else(|| "conversation no longer exists".into())
+}
+
+#[derive(Serialize)]
+pub struct CodingStatus {
+    /// Commands run in Docker (true) or on the host with approval cards (false).
+    sandboxed: bool,
+    image: String,
+    /// What to install or start when Docker is not available.
+    docker_note: Option<String>,
+    /// The project folder is writable, so edits can apply directly.
+    writable: bool,
+}
+
+#[tauri::command]
+pub async fn coding_status(app: AppHandle, folder: Option<String>) -> Result<CodingStatus, String> {
+    let settings = load_settings(&app)?;
+    let docker = archer_core::tools::terminal::docker_status().await;
+    let writable = match folder.filter(|f| !f.is_empty()).map(|f| check_folder(&settings, &f)) {
+        Some(Ok(dir)) => canonical_roots(&settings.writable_folders).iter().any(|w| dir.starts_with(w)),
+        _ => false,
+    };
+    Ok(CodingStatus { sandboxed: docker.is_ok(), image: settings.docker_image.clone(), docker_note: docker.err(), writable })
+}
+
+/// Accessibility and Screen Recording on macOS; `null` fields elsewhere.
+#[tauri::command]
+pub fn computer_permissions() -> archer_core::tools::computer::Permissions {
+    archer_core::tools::computer::permissions()
+}
+
+/// Opens one of the macOS Privacy & Security panes: `accessibility`, `screen` or `microphone`.
+#[tauri::command]
+pub fn open_privacy_pane(pane: String) -> Result<(), String> {
+    use archer_core::tools::computer::{PANE_ACCESSIBILITY, PANE_SCREEN_RECORDING};
+    let url = match pane.as_str() {
+        "accessibility" => PANE_ACCESSIBILITY,
+        "screen" => PANE_SCREEN_RECORDING,
+        "microphone" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+        _ => return Err(format!("unknown pane `{pane}`")),
+    };
+    if !cfg!(target_os = "macos") {
+        return Err("these permissions only exist on macOS".into());
+    }
+    std::process::Command::new("open").arg(url).status().map_err(|e| e.to_string()).map(drop)
 }

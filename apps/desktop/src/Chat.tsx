@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import * as api from './api.ts'
 import Markdown from './Markdown.tsx'
 import Panel from './Panel.tsx'
+import VoiceButton from './VoiceButton.tsx'
+import { speakReply, voiceStatus } from './voice.ts'
 
 type Props = {
   /** Conversation to open; null starts a new one. */
@@ -27,7 +29,16 @@ type Props = {
   defaultPersona: string
   /** Opens another conversation, such as a subagent's own chat. */
   onOpenChat: (id: number) => void
+  /** Goes up by one each time the wake word is heard. */
+  wakeCount: number
+  /** Coding mode turned on or off (the app shows the terminal pane). */
+  onCodingChange: (coding: boolean) => void
+  /** Tool groups enabled in Settings, with labels, for coding mode's extra tools. */
+  toolGroups: [string, string][]
 }
+
+/** Groups coding mode always has; others can be added back per chat. */
+const CODING_BASE = ['files', 'terminal']
 
 /** Composer commands, shown in the `/` menu. */
 const SLASH_COMMANDS: [string, string][] = [
@@ -118,6 +129,26 @@ export default function Chat(props: Props) {
   // For a subagent's own chat: its live status and prompts.
   const [self, setSelf] = useState<api.Subagent | null>(null)
   const selfRunning = self?.status === 'running'
+  const [mode, setModeState] = useState<'chat' | 'coding'>(props.conversation?.mode ?? 'chat')
+  const [extraGroups, setExtraGroups] = useState<string[]>(
+    (props.conversation?.tool_groups ?? []).filter((g) => !CODING_BASE.includes(g)),
+  )
+  const coding = mode === 'coding'
+  const [codingInfo, setCodingInfo] = useState<api.CodingStatus | null>(null)
+  const [armed, setArmed] = useState(false)
+  // The message being answered came from the mic, so the reply is spoken.
+  const voiceTurn = useRef(false)
+  const { onCodingChange, wakeCount } = props
+  useEffect(() => {
+    onCodingChange(coding)
+  }, [coding, onCodingChange])
+  useEffect(() => {
+    if (wakeCount > 0) setArmed(true)
+  }, [wakeCount])
+  useEffect(() => {
+    if (!coding) return setCodingInfo(null)
+    api.codingStatus(folder).then(setCodingInfo, () => setCodingInfo(null))
+  }, [coding, folder])
 
   const loadTurns = (id: number | null) => {
     if (id !== null) api.listCheckpoints(id).then(setTurns, () => {})
@@ -251,6 +282,13 @@ export default function Chat(props: Props) {
       // Swap the live copies for what was actually saved.
       setMessages((m) => [...m.filter((x) => !isPending(x)), ...result.messages])
       if (result.error) setError(result.error)
+      if (voiceTurn.current) {
+        voiceTurn.current = false
+        const reply = result.messages.findLast((m) => m.role === 'assistant' && m.content)?.content
+        if (reply && !result.stopped) {
+          void speakReply(reply).then(() => voiceStatus()).then((s) => s.hands_free && setArmed(true), () => {})
+        }
+      }
     } catch (e) {
       cancelAnimationFrame(frame)
       setMessages((m) => m.filter((x) => !isPending(x)))
@@ -356,9 +394,22 @@ export default function Chat(props: Props) {
     }
   }
 
-  async function send() {
-    const text = draft.trim()
+  async function changeMode(next: 'chat' | 'coding', extras = extraGroups) {
+    setModeState(next)
+    setExtraGroups(extras)
+    if (conversationId === null) return
+    try {
+      await api.setMode(conversationId, next, extras)
+      onActivity()
+    } catch (e) {
+      setError(String(e))
+    }
+  }
+
+  async function send(spoken?: string) {
+    const text = (spoken ?? draft).trim()
     if ((!text && images.length === 0) || requestId || selfRunning) return
+    voiceTurn.current = spoken !== undefined
     setError(null)
     setNotice(null)
     if (images.length > 0 && !props.acceptsImages) {
@@ -396,6 +447,7 @@ export default function Chat(props: Props) {
         setConversationId(sent.conversation.id)
         onCreated(sent.conversation)
         if (persona !== null) await api.setPersona(sent.conversation.id, persona)
+        if (coding) await api.setMode(sent.conversation.id, 'coding', extraGroups)
       }
       await runTurn(sent.conversation.id, false)
     } catch (e) {
@@ -456,16 +508,30 @@ export default function Chat(props: Props) {
       thread.push(<MessageView key={m.id} message={m} results={results} live={busy && isPending(m) && m === last} busy={busy} />)
     }
     const next = messages[i + 1]
-    if (userId !== null && (!next || next.role === 'user') && !(busy && !next)) {
+    if (!coding && userId !== null && (!next || next.role === 'user') && !(busy && !next)) {
       for (const t of turnsByUser.get(userId) ?? []) {
         thread.push(<FilesChanged key={t.id} turn={t} busy={busy} onRollback={() => void rollback(t.id)} />)
       }
     }
   })
 
+  const changedTurns = coding ? [...turns].reverse() : []
+
   return (
-    <section className="chat">
+    <section className={coding ? 'chat coding' : 'chat'}>
       <header className="chat-head">
+        {kind === 'chat' && (
+          <button
+            type="button"
+            className={`btn small-btn mode-btn ${coding ? 'on' : 'ghost'}`}
+            aria-pressed={coding}
+            disabled={busy}
+            onClick={() => void changeMode(coding ? 'chat' : 'coding')}
+            title="Coding mode: a focused coding agent with direct edits in the project folder and a tight toolset"
+          >
+            {coding ? 'Coding mode' : 'Chat'}
+          </button>
+        )}
         <select
           className="folder-select"
           value={folder ?? ''}
@@ -504,6 +570,35 @@ export default function Chat(props: Props) {
             {git.dirty > 0 && <span className="git-dirty">{git.dirty} changed</span>}
           </span>
         )}
+        {coding && codingInfo && (
+          <span
+            className={`chip sandbox-badge ${codingInfo.sandboxed ? 'ok' : 'warn'}`}
+            title={codingInfo.sandboxed ? `Commands in the project run in Docker (${codingInfo.image})` : (codingInfo.docker_note ?? '')}
+          >
+            {codingInfo.sandboxed ? 'Sandboxed: Docker' : 'Commands on host (approval)'}
+          </span>
+        )}
+        {coding && (
+          <details className="extra-tools">
+            <summary className="chip">Tools{extraGroups.length > 0 ? ` +${extraGroups.length}` : ''}</summary>
+            <div className="extra-tools-menu">
+              <p className="muted small-text">Read, write, patch, search, terminal and git are always on. Add more for this chat:</p>
+              {props.toolGroups
+                .filter(([id]) => !CODING_BASE.includes(id))
+                .map(([id, label]) => (
+                  <label key={id} className="toggle small-text">
+                    <input
+                      type="checkbox"
+                      checked={extraGroups.includes(id)}
+                      disabled={busy}
+                      onChange={(e) => void changeMode('coding', e.target.checked ? [...extraGroups, id] : extraGroups.filter((g) => g !== id))}
+                    />
+                    {label}
+                  </label>
+                ))}
+            </div>
+          </details>
+        )}
         {contextFiles.length > 0 && (
           <span className="context-files">
             Context:
@@ -515,6 +610,16 @@ export default function Chat(props: Props) {
           </span>
         )}
       </header>
+      {coding && !folder && (
+        <div className="coding-note small-text">Pick the project folder above. It must be a writable folder in Settings for edits to apply.</div>
+      )}
+      {coding && folder && codingInfo && !codingInfo.writable && (
+        <div className="coding-note small-text">This folder is not writable, so edits will be refused. Add it to Writable folders in Settings.</div>
+      )}
+      {coding && codingInfo?.docker_note && (
+        <div className="coding-note small-text">{codingInfo.docker_note} Until then, each command waits for your approval.</div>
+      )}
+      <div className="chat-body">
       <div
         className="messages"
         ref={scroller}
@@ -571,6 +676,18 @@ export default function Chat(props: Props) {
             </div>
           )}
         </div>
+      </div>
+      {coding && (
+        <aside className="changes-panel" aria-label="Files changed">
+          <div className="changes-title">Files changed</div>
+          {changedTurns.length === 0 && (
+            <p className="muted small-text">Edits from each turn show here, with a one-click roll back.</p>
+          )}
+          {changedTurns.map((t) => (
+            <FilesChanged key={t.id} turn={t} busy={busy} onRollback={() => void rollback(t.id)} />
+          ))}
+        </aside>
+      )}
       </div>
 
       {todos.length > 0 && <TodoList items={todos} />}
@@ -668,6 +785,9 @@ export default function Chat(props: Props) {
             aria-label="Message"
           />
         </div>
+        {kind !== 'subagent' && (
+          <VoiceButton onTranscript={(t) => void send(t)} busy={busy} armed={armed} onArmedHandled={() => setArmed(false)} />
+        )}
         <button
           type="button"
           className="btn ghost"
@@ -981,6 +1101,7 @@ const APPROVAL_TITLES = {
   browser: 'Click in the browser?',
   browser_eval: 'Run JavaScript in the browser?',
   screenshot: 'Capture the screen?',
+  computer: 'Control this computer?',
 }
 
 /** An approval or question from a turn running in the background. */
@@ -1042,6 +1163,7 @@ function ApprovalCard({ request, onAnswer }: { request: api.ApprovalRequest; onA
       <pre className="prompt-subject">{request.subject}</pre>
       {(request.kind === 'command' || request.kind === 'code') && <div className="muted small-text">in {request.folder}</div>}
       {(request.kind === 'browser' || request.kind === 'browser_eval') && <div className="muted small-text">on {request.folder}</div>}
+      {request.kind === 'computer' && request.folder && <div className="muted small-text">{request.folder} is in front</div>}
       {request.detail && (
         <details className="prompt-detail" open={request.kind === 'code' || request.kind === 'browser_eval' || request.kind === 'browser'}>
           <summary>{request.kind === 'patch' ? 'Show change' : request.kind === 'code' || request.kind === 'browser_eval' ? 'Script' : request.kind === 'browser' ? 'Details' : 'Show content'}</summary>
@@ -1055,6 +1177,11 @@ function ApprovalCard({ request, onAnswer }: { request: api.ApprovalRequest; onA
         {request.prefix && (
           <button className="btn small-btn" onClick={() => onAnswer('always')}>
             Always allow <code>{request.prefix}</code> in this folder
+          </button>
+        )}
+        {request.kind === 'computer' && (
+          <button className="btn small-btn" onClick={() => onAnswer('always')}>
+            Allow for this chat
           </button>
         )}
         <button className="btn ghost small-btn" onClick={() => onAnswer('deny')}>

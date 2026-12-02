@@ -11,13 +11,28 @@ use crate::hooks::Hook;
 use crate::llm::{ChatClient, Endpoint};
 use crate::mcp::McpConfig;
 use crate::tools::safety::{AllowRule, DEFAULT_DENIED};
-use crate::tools::{GROUPS, ToolConfig};
+use crate::tools::{DEFAULT_OFF, GROUPS, ToolConfig};
 
 const FILE: &str = "settings.json";
-const KEYRING_SERVICE: &str = "dev.archer.desktop";
+pub const KEYRING_SERVICE: &str = "dev.archer.desktop";
 const KEYRING_USER: &str = "api-key";
-const TAVILY_USER: &str = "tavily-api-key";
+pub const TAVILY_USER: &str = "tavily-api-key";
 const VISION_USER: &str = "vision-api-key";
+/// xAI key for `x_search`.
+pub const XAI_USER: &str = "xai-api-key";
+/// Key for the OpenAI-compatible speech endpoint (transcription and speech).
+pub const SPEECH_USER: &str = "speech-api-key";
+
+/// One-click cloud endpoints for the fallback list: (id, name, base URL, suggested model).
+/// The id doubles as the fallback id, so the key lives under `api-key-<id>`.
+pub const CLOUD_PRESETS: &[(&str, &str, &str, &str)] = &[
+    ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openrouter/auto"),
+    ("openai", "OpenAI", "https://api.openai.com/v1", "gpt-5-mini"),
+    ("anthropic", "Anthropic", "https://api.anthropic.com/v1", "claude-sonnet-5-5"),
+];
+
+/// Default image for sandboxed coding mode: Python, Node, Go, Java and C/C++ toolchains.
+pub const DEFAULT_DOCKER_IMAGE: &str = "mcr.microsoft.com/devcontainers/universal:2";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -58,6 +73,37 @@ pub struct Settings {
     pub browser_cdp_url: String,
     /// Browser executable to launch; empty finds Chrome, Chromium, Brave or Edge.
     pub browser_path: String,
+    /// Speech-to-text: "" (off), "local" (whisper.cpp) or "api".
+    pub stt: String,
+    /// whisper.cpp model file (`ggml-base.en.bin`).
+    pub whisper_model: String,
+    /// whisper.cpp program; empty finds `whisper-cli` on PATH.
+    pub whisper_bin: String,
+    /// Spoken replies: "" (off), "local" (Piper) or "api".
+    pub tts: String,
+    /// Piper voice file (`.onnx`, with its `.onnx.json` next to it).
+    pub piper_voice: String,
+    /// Piper program; empty finds `piper` on PATH.
+    pub piper_bin: String,
+    /// OpenAI-compatible base URL for `/audio/transcriptions` and `/audio/speech`.
+    pub speech_base_url: String,
+    pub stt_model: String,
+    pub tts_model: String,
+    pub tts_voice: String,
+    /// Voice mode listens again after each reply, without pressing the button.
+    pub hands_free: bool,
+    /// Read replies aloud in voice mode.
+    pub speak_replies: bool,
+    /// Listen for the wake word while the app is open.
+    pub wake_word: bool,
+    /// openWakeWord model file (`.onnx` or `.tflite`).
+    pub wake_word_model: String,
+    /// Detection score from 0 to 1; raise it if the wake word fires on normal speech.
+    pub wake_word_threshold: f32,
+    /// xAI model used by `x_search`.
+    pub x_search_model: String,
+    /// Image for coding mode's Docker sandbox.
+    pub docker_image: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -94,8 +140,9 @@ impl Default for Settings {
         Self {
             base_url: "http://localhost:8080/v1".into(),
             model: String::new(),
-            // File tools are inert until a folder is approved, so all groups start on.
-            enabled_tools: GROUPS.iter().map(|(id, _)| id.to_string()).collect(),
+            // File tools are inert until a folder is approved, so groups start on,
+            // except the ones that act outside the app until the owner opts in.
+            enabled_tools: GROUPS.iter().map(|(id, _)| id.to_string()).filter(|id| !DEFAULT_OFF.contains(&id.as_str())).collect(),
             approved_folders: Vec::new(),
             writable_folders: Vec::new(),
             allowed_commands: Vec::new(),
@@ -112,6 +159,23 @@ impl Default for Settings {
             vision_model: String::new(),
             browser_cdp_url: String::new(),
             browser_path: String::new(),
+            stt: String::new(),
+            whisper_model: String::new(),
+            whisper_bin: String::new(),
+            tts: String::new(),
+            piper_voice: String::new(),
+            piper_bin: String::new(),
+            speech_base_url: String::new(),
+            stt_model: "whisper-1".into(),
+            tts_model: "tts-1".into(),
+            tts_voice: "alloy".into(),
+            hands_free: false,
+            speak_replies: true,
+            wake_word: false,
+            wake_word_model: String::new(),
+            wake_word_threshold: 0.5,
+            x_search_model: "grok-4.5".into(),
+            docker_image: DEFAULT_DOCKER_IMAGE.into(),
         }
     }
 }
@@ -181,6 +245,22 @@ impl Settings {
         }
         self.browser_cdp_url = self.browser_cdp_url.trim().to_string();
         self.browser_path = self.browser_path.trim().to_string();
+        for f in [&mut self.whisper_model, &mut self.whisper_bin, &mut self.piper_voice, &mut self.piper_bin, &mut self.wake_word_model, &mut self.stt_model, &mut self.tts_model, &mut self.tts_voice, &mut self.x_search_model, &mut self.docker_image] {
+            *f = f.trim().to_string();
+        }
+        for (mode, label) in [(&self.stt, "Speech-to-text"), (&self.tts, "Spoken replies")] {
+            if !matches!(mode.as_str(), "" | "local" | "api") {
+                return Err(format!("{label} must be off, local or api"));
+            }
+        }
+        self.speech_base_url = self.speech_base_url.trim().trim_end_matches('/').to_string();
+        if !self.speech_base_url.is_empty() {
+            check_url(&self.speech_base_url, "Speech endpoint")?;
+        }
+        self.wake_word_threshold = self.wake_word_threshold.clamp(0.05, 0.99);
+        if self.docker_image.is_empty() {
+            self.docker_image = DEFAULT_DOCKER_IMAGE.into();
+        }
         Ok(self)
     }
 
@@ -260,7 +340,8 @@ fn key_entry(user: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, user).map_err(|e| format!("credential store unavailable: {e}"))
 }
 
-fn load_secret(user: &str) -> Result<Option<String>, String> {
+/// Reads a keychain entry of the app's service by name (`tavily-api-key`, ...).
+pub fn load_secret(user: &str) -> Result<Option<String>, String> {
     match key_entry(user)?.get_password() {
         Ok(k) => Ok(Some(k)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -293,7 +374,8 @@ pub fn store_tavily_key(key: &str) -> Result<(), String> {
     store_secret(TAVILY_USER, key)
 }
 
-fn store_secret(user: &str, key: &str) -> Result<(), String> {
+/// Empty or whitespace removes the entry.
+pub fn store_secret(user: &str, key: &str) -> Result<(), String> {
     let entry = key_entry(user)?;
     let key = key.trim();
     let result = if key.is_empty() {

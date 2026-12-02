@@ -1,0 +1,18 @@
+[package]
+name = "archer-setup"
+description = "Guided setup for Archer's optional features: keys, model files, installs and permissions."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+archer-core = { path = "../archer-core" }
+dirs = "7"
+futures-util = "0.3.34"
+reqwest = { version = "0.13.5", features = ["json", "stream"] }
+rpassword = "7"
+tokio = { version = "1.54.1", features = ["rt", "time", "process"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6.5"

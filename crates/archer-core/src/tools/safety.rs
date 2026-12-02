@@ -63,6 +63,7 @@ pub struct ApprovalRequest {
     pub prefix: Option<String>,
 }
 
+#[derive(Default)]
 pub struct Guard {
     pub denied: Vec<String>,
     pub allowed: Mutex<Vec<AllowRule>>,
@@ -73,6 +74,9 @@ pub struct Guard {
     pub settings_dir: Option<PathBuf>,
     /// Saves each file's original bytes before the turn first changes it.
     pub checkpoint: Option<Arc<crate::checkpoint::Checkpoint>>,
+    /// Coding mode: writes and patches inside this (canonical) project folder apply
+    /// without a card. The checkpoint is still taken, so the turn can be rolled back.
+    pub auto_write_root: Option<PathBuf>,
 }
 
 /// What a scheduled run's host answers for an approval kind the owner
@@ -133,9 +137,26 @@ impl Guard {
         }
     }
 
-    /// Writes and patches always ask.
+    /// A command for the Docker sandbox: the deny list still applies, no card.
+    pub fn check_sandboxed(&self, tool: &str, command: &str, image: &str) -> Result<(), String> {
+        if let Some(p) = deny_match(&self.denied, command) {
+            self.record(tool, command, &format!("refused by deny list: {p}"));
+            return Err(format!("refused: the command matches the blocked pattern `{p}`"));
+        }
+        self.record(tool, command, &format!("ran in the Docker sandbox ({image})"));
+        Ok(())
+    }
+
+    /// Writes and patches ask, except inside coding mode's project folder.
     pub async fn check_write(&self, tool: &str, kind: &'static str, path: &Path, detail: String) -> Result<(), String> {
         let subject = path.display().to_string();
+        if self.auto_write_root.as_ref().is_some_and(|root| path.starts_with(root)) {
+            self.record(tool, &subject, "applied directly (coding mode)");
+            if let Some(cp) = &self.checkpoint {
+                cp.save(path).map_err(|e| format!("could not save a checkpoint before writing: {e}"))?;
+            }
+            return Ok(());
+        }
         let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
         let request = ApprovalRequest { kind, folder, subject: subject.clone(), detail, prefix: None };
         match self.ask(request).await.as_deref() {
@@ -160,14 +181,19 @@ impl Guard {
     /// Any other change that always asks (saving a skill, creating a scheduled
     /// task); the card shows `detail` in full.
     pub async fn confirm(&self, tool: &str, kind: &'static str, folder: &str, subject: &str, detail: &str) -> Result<(), String> {
+        self.confirm_answer(tool, kind, folder, subject, detail).await.map(drop)
+    }
+
+    /// Like [`Guard::confirm`], returning the approving answer (`once`, `always` or [`PREAPPROVED`]).
+    pub async fn confirm_answer(&self, tool: &str, kind: &'static str, folder: &str, subject: &str, detail: &str) -> Result<String, String> {
         let request =
             ApprovalRequest { kind, folder: folder.into(), subject: subject.into(), detail: detail.into(), prefix: None };
         match self.ask(request).await.as_deref() {
             Some(answer @ ("once" | "always" | PREAPPROVED)) => {
                 self.record(tool, subject, approved_label(answer));
-                Ok(())
+                Ok(answer.to_string())
             }
-            answer => self.denied(tool, subject, answer.is_none()),
+            answer => self.denied(tool, subject, answer.is_none()).map(|_| String::new()),
         }
     }
 

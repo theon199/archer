@@ -45,6 +45,86 @@ fn shell(command: &str) -> Command {
     c
 }
 
+/// Coding mode's Docker sandbox: commands inside `project` run in a throwaway
+/// container that only has the project folder mounted, so they need no approval.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sandbox {
+    pub image: String,
+    /// Resolved (canonical) project folder.
+    pub project: PathBuf,
+}
+
+static NEXT_CONTAINER: AtomicU32 = AtomicU32::new(1);
+
+impl Sandbox {
+    /// `docker` arguments that run `command` in `cwd` inside a container named
+    /// `name`, or `None` when `cwd` is outside the project (it then runs on the host).
+    pub fn argv(&self, command: &str, cwd: &Path, name: &str, stdin: bool) -> Option<Vec<String>> {
+        let rel = cwd.strip_prefix(&self.project).ok()?;
+        let mut workdir = String::from("/workspace");
+        for part in rel.components() {
+            workdir.push('/');
+            workdir.push_str(&part.as_os_str().to_string_lossy());
+        }
+        let mut a: Vec<String> = ["run", "--rm", "--init", "--name", name, "--label", "dev.archer.sandbox=1"].map(String::from).into();
+        if stdin {
+            a.push("-i".into());
+        }
+        // Docker Desktop maps file ownership itself; on Linux run as the folder's owner so
+        // files the command creates are not owned by root.
+        #[cfg(target_os = "linux")]
+        if let Ok(meta) = std::fs::metadata(&self.project) {
+            use std::os::unix::fs::MetadataExt;
+            a.extend(["--user".into(), format!("{}:{}", meta.uid(), meta.gid()), "-e".into(), "HOME=/tmp".into()]);
+        }
+        a.extend(["-v".into(), format!("{}:/workspace", self.project.display()), "-w".into(), workdir, self.image.clone()]);
+        a.extend(["sh".into(), "-c".into(), command.into()]);
+        Some(a)
+    }
+}
+
+/// A unique container name for one sandboxed command.
+fn container_name() -> String {
+    format!("archer-{}-{}", std::process::id(), NEXT_CONTAINER.fetch_add(1, Ordering::Relaxed))
+}
+
+/// `Ok(server version)` when Docker is installed and its daemon answers, else
+/// what to install or start.
+pub async fn docker_status() -> Result<String, String> {
+    let out = Command::new("docker").args(["info", "--format", "{{.ServerVersion}}"]).stdin(Stdio::null()).kill_on_drop(true).output();
+    match tokio::time::timeout(Duration::from_secs(8), out).await {
+        Ok(Ok(o)) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()),
+        Ok(Ok(_)) | Err(_) => Err("Docker is installed but not running. Start Docker Desktop (or the docker service on Linux).".into()),
+        Ok(Err(_)) => Err(DOCKER_INSTALL_HINT.into()),
+    }
+}
+
+pub const DOCKER_INSTALL_HINT: &str = "Docker is not installed. Install Docker Desktop (macOS, Windows: \
+     https://www.docker.com/products/docker-desktop/) or Docker Engine (Linux: https://docs.docker.com/engine/install/), then start it.";
+
+/// Removes a sandbox container; killing the `docker run` client alone leaves it running.
+fn remove_container(name: Option<&str>) {
+    if let Some(name) = name {
+        let _ = std::process::Command::new("docker").args(["rm", "-f", name]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+}
+
+/// The process to spawn: the shell on the host, or `docker run` when sandboxed.
+fn command_for(command: &str, sandbox: Option<&Sandbox>, cwd: &Path, stdin: bool) -> (Command, Option<String>) {
+    let Some((argv, name)) = sandbox.and_then(|s| {
+        let name = container_name();
+        s.argv(command, cwd, &name, stdin).map(|a| (a, name))
+    }) else {
+        return (shell(command), None);
+    };
+    let mut c = Command::new("docker");
+    c.args(argv);
+    #[cfg(not(windows))]
+    c.process_group(0);
+    c.kill_on_drop(true);
+    (c, Some(name))
+}
+
 /// Stops the process and everything it started.
 pub(crate) fn kill_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
@@ -93,6 +173,8 @@ pub struct Terminal {
     pub guard: Arc<Guard>,
     pub working_folder: Option<PathBuf>,
     pub processes: Option<Arc<ProcessManager>>,
+    /// Coding mode with Docker: commands inside the project run there without approval.
+    pub sandbox: Option<Sandbox>,
 }
 
 /// The `cwd` argument, else the chat's working folder; either must sit inside an approved folder.
@@ -135,14 +217,19 @@ impl Tool for Terminal {
             if background && self.processes.is_none() {
                 return Err("background processes are not available here".into());
             }
-            self.guard.check_command("terminal", command, &cwd).await?;
+            let sandbox = self.sandbox.as_ref().filter(|s| cwd.starts_with(&s.project));
+            match sandbox {
+                Some(s) => self.guard.check_sandboxed("terminal", command, &s.image)?,
+                None => self.guard.check_command("terminal", command, &cwd).await?,
+            }
 
             if let (true, Some(pm)) = (background, &self.processes) {
-                let id = pm.start(command, &cwd)?;
+                let id = pm.start(command, &cwd, sandbox)?;
                 return Ok(format!("Started process {id} in {}. Use `process` with action poll, log, wait, write or kill.", cwd.display()));
             }
             let secs = args.get("timeout_secs").and_then(Value::as_u64).unwrap_or(DEFAULT_TIMEOUT_SECS).clamp(1, MAX_TIMEOUT_SECS);
-            let child = shell(command)
+            let (mut cmd, container) = command_for(command, sandbox, &cwd, false);
+            let child = cmd
                 .current_dir(&cwd)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -160,6 +247,7 @@ impl Tool for Terminal {
                 Ok(Err(e)) => Err(e.to_string()),
                 Err(_) => {
                     kill_tree(pid);
+                    remove_container(container.as_deref());
                     Err(format!("timed out after {secs}s and was stopped; use `background` for long-running commands"))
                 }
             }
@@ -201,6 +289,8 @@ struct Proc {
     child: Mutex<Child>,
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     log: Arc<Mutex<Log>>,
+    /// Sandbox container to remove when killed.
+    container: Option<String>,
 }
 
 impl Proc {
@@ -215,6 +305,13 @@ impl Proc {
     fn running(&self) -> bool {
         matches!(self.child.lock().unwrap().try_wait(), Ok(None))
     }
+
+    fn kill(&self) {
+        if self.running() {
+            kill_tree(self.child.lock().unwrap().id());
+            remove_container(self.container.as_deref());
+        }
+    }
 }
 
 /// Background processes for the whole app; outlives single chat turns.
@@ -225,8 +322,9 @@ pub struct ProcessManager {
 }
 
 impl ProcessManager {
-    fn start(&self, command: &str, cwd: &Path) -> Result<u32, String> {
-        let mut child = shell(command)
+    fn start(&self, command: &str, cwd: &Path, sandbox: Option<&Sandbox>) -> Result<u32, String> {
+        let (mut cmd, container) = command_for(command, sandbox, cwd, true);
+        let mut child = cmd
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -242,7 +340,7 @@ impl ProcessManager {
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let stdin = tokio::sync::Mutex::new(child.stdin.take());
-        let proc = Proc { id, command: command.into(), cwd: cwd.into(), child: Mutex::new(child), stdin, log };
+        let proc = Proc { id, command: command.into(), cwd: cwd.into(), child: Mutex::new(child), stdin, log, container };
         self.procs.lock().unwrap().push(Arc::new(proc));
         Ok(id)
     }
@@ -263,10 +361,7 @@ impl ProcessManager {
     }
 
     pub fn kill(&self, id: u32) -> Result<(), String> {
-        let p = self.get(id)?;
-        if p.running() {
-            kill_tree(p.child.lock().unwrap().id());
-        }
+        self.get(id)?.kill();
         Ok(())
     }
 
@@ -277,9 +372,7 @@ impl ProcessManager {
     /// Called when the app quits.
     pub fn kill_all(&self) {
         for p in self.procs.lock().unwrap().drain(..) {
-            if p.running() {
-                kill_tree(p.child.lock().unwrap().id());
-            }
+            p.kill();
         }
     }
 }
@@ -359,9 +452,7 @@ impl Tool for Process {
                     Ok(format!("status: {}\n{}", p.status(), tail(out.as_bytes(), 12_000)))
                 }
                 "kill" => {
-                    if p.running() {
-                        kill_tree(p.child.lock().unwrap().id());
-                    }
+                    p.kill();
                     Ok(format!("Killed process {id}."))
                 }
                 "write" => {
@@ -384,6 +475,21 @@ mod text_tests {
     use super::*;
 
     #[test]
+    fn sandbox_mounts_only_the_project_and_maps_the_folder() {
+        let s = Sandbox { image: "rust:1".into(), project: PathBuf::from("/home/me/proj") };
+        let a = s.argv("cargo test", Path::new("/home/me/proj/crates/core"), "archer-1-1", false).unwrap();
+        let joined = a.join(" ");
+        assert!(joined.starts_with("run --rm --init --name archer-1-1"), "{joined}");
+        assert!(joined.contains("-v /home/me/proj:/workspace -w /workspace/crates/core rust:1 sh -c"), "{joined}");
+        assert_eq!(a.last().unwrap(), "cargo test", "the command stays one argument, unquoted");
+        assert!(!a.contains(&"-i".to_string()));
+        assert!(s.argv("ls", Path::new("/home/me/proj"), "n", true).unwrap().contains(&"-i".to_string()));
+        assert_eq!(s.argv("ls", Path::new("/home/me/proj/"), "n", false).unwrap().iter().filter(|x| *x == "/workspace").count(), 1);
+        assert!(s.argv("ls", Path::new("/home/me/other"), "n", false).is_none(), "outside the project runs on the host");
+        assert!(s.argv("ls", Path::new("/home/me/proj-evil"), "n", false).is_none(), "sibling folder with a shared prefix");
+    }
+
+    #[test]
     fn plain_text_strips_escapes_and_overwrites() {
         let raw = "\x1b[1;32m$\x1b[0m ls\r\nfile.txt\r\n10%\r50%\r100%\r\n\x1b]0;title\x07done\x1b[K";
         assert_eq!(plain_text(raw), "$ ls\nfile.txt\n100%\ndone");
@@ -399,7 +505,7 @@ mod tests {
     #[tokio::test]
     async fn background_process_poll_write_kill() {
         let pm = Arc::new(ProcessManager::default());
-        let id = pm.start("read line; echo got $line; sleep 30", &std::env::temp_dir()).unwrap();
+        let id = pm.start("read line; echo got $line; sleep 30", &std::env::temp_dir(), None).unwrap();
         let tool = Process { processes: pm.clone() };
         let call = |v: Value| tool.call(v);
         call(json!({"action": "write", "id": id, "input": "hi\n"})).await.unwrap();

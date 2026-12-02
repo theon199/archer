@@ -13,6 +13,8 @@ export type Conversation = {
   preapproved: string[]
   /** Null uses the default persona from Settings. */
   persona: string | null
+  /** `coding` for the focused coding harness. */
+  mode: 'chat' | 'coding'
 }
 export type StoredMessage = {
   id: number
@@ -39,7 +41,7 @@ export type AgentEvent =
   | { type: 'notice'; text: string }
 
 export type ApprovalRequest = {
-  kind: 'command' | 'code' | 'write' | 'patch' | 'skill' | 'schedule' | 'browser' | 'browser_eval' | 'screenshot'
+  kind: 'command' | 'code' | 'write' | 'patch' | 'skill' | 'schedule' | 'browser' | 'browser_eval' | 'screenshot' | 'computer'
   /** Folder the command runs in, the file's folder, or the page URL for browser actions. */
   folder: string
   /** The command line, or the file path. */
@@ -162,6 +164,15 @@ export const mcpStatus = () => invoke<McpStatus>('mcp_status')
 
 export const setPersona = (conversationId: number, persona: string | null) =>
   invoke<Conversation>('set_persona', { conversationId, persona })
+/** Coding chats get files and terminal plus `extraGroups`. */
+export const setMode = (conversationId: number, mode: 'chat' | 'coding', extraGroups: string[] = []) =>
+  invoke<Conversation>('set_mode', { conversationId, mode, extraGroups })
+export type CodingStatus = { sandboxed: boolean; image: string; docker_note: string | null; writable: boolean }
+export const codingStatus = (folder: string | null) => invoke<CodingStatus>('coding_status', { folder })
+/** Null fields mean the OS has no such permission (not macOS). */
+export type Permissions = { accessibility: boolean | null; screen_recording: boolean | null }
+export const computerPermissions = () => invoke<Permissions>('computer_permissions')
+export const openPrivacyPane = (pane: 'accessibility' | 'screen' | 'microphone') => invoke<void>('open_privacy_pane', { pane })
 
 /** An approval or question from a background turn, answered with `respond(id, ...)`. */
 export type BackgroundPrompt = { id: string; event: AgentEvent }
@@ -265,6 +276,16 @@ const TOOL_LABELS: Record<string, [string, string]> = {
   browser_dialog: ['Answered dialog', ''],
   vision_analyze: ['Looked at image', 'question'],
   screenshot: ['Captured screen', 'target'],
+  text_to_speech: ['Saved speech', 'filename'],
+  x_search: ['Searched X', 'query'],
+  computer_screenshot: ['Captured screen', ''],
+  computer_click: ['Clicked', ''],
+  computer_drag: ['Dragged', ''],
+  computer_scroll: ['Scrolled', 'direction'],
+  computer_type: ['Typed', 'text'],
+  computer_key: ['Pressed', 'keys'],
+  computer_list_apps: ['Listed apps', ''],
+  computer_focus_app: ['Focused app', 'name'],
 }
 
 /** Must match `parse_refs` in archer-core context.rs: whitespace-separated tokens starting with `@`, trailing

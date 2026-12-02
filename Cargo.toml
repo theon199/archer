@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/archer-core", "apps/desktop/src-tauri"]
+members = ["crates/archer-core", "crates/archer-setup", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.2.0"
