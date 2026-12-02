@@ -110,6 +110,10 @@ pub struct Settings {
     pub search_backends: Vec<String>,
     /// Base URL of the owner's SearXNG instance (JSON output enabled); empty skips it.
     pub searxng_url: String,
+    /// Set once Parallel and Exa were put at the front of an order saved before they existed.
+    /// Missing in older files (false), so `load` adds them exactly once.
+    #[serde(default)]
+    pub search_keyless_mcp_added: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -184,6 +188,7 @@ impl Default for Settings {
             docker_image: DEFAULT_DOCKER_IMAGE.into(),
             search_backends: crate::tools::search::BACKENDS.iter().map(|(id, _)| id.to_string()).collect(),
             searxng_url: String::new(),
+            search_keyless_mcp_added: true,
         }
     }
 }
@@ -192,10 +197,23 @@ impl Settings {
     /// Missing file means first run: defaults.
     pub fn load(dir: &Path) -> io::Result<Self> {
         match fs::read(dir.join(FILE)) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other).map(Self::add_keyless_mcp_search),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
         }
+    }
+
+    /// One-time upgrade: older saved orders lack Parallel and Exa; put them first, as on a fresh install.
+    fn add_keyless_mcp_search(mut self) -> Self {
+        if !self.search_keyless_mcp_added {
+            for id in ["exa", "parallel"] {
+                if !self.search_backends.iter().any(|b| b == id) {
+                    self.search_backends.insert(0, id.into());
+                }
+            }
+            self.search_keyless_mcp_added = true;
+        }
+        self
     }
 
     /// Write to a temp file then rename, so a crash never leaves half a file.
@@ -438,4 +456,18 @@ mod tests {
             assert!(s.normalized().is_err(), "accepted {bad:?}");
         }
     }
+
+    #[test]
+    fn older_search_order_gains_parallel_and_exa_once() {
+        let dir = std::env::temp_dir().join(format!("archer-search-order-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(FILE), r#"{"search_backends": ["bing", "mojeek"]}"#).unwrap();
+        let mut s = Settings::load(&dir).unwrap();
+        assert_eq!(s.search_backends, ["parallel", "exa", "bing", "mojeek"]);
+        s.search_backends.retain(|b| b != "exa");
+        s.save(&dir).unwrap();
+        assert_eq!(Settings::load(&dir).unwrap().search_backends, ["parallel", "bing", "mojeek"], "a removed backend stays removed");
+        fs::remove_dir_all(dir).ok();
+    }
+
 }

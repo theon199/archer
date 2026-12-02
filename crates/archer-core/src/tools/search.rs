@@ -1,5 +1,7 @@
 //! `web_search` as a cascade: an ordered list of backends tried in turn until
-//! one returns results. Keyless HTML engines work out of the box; a
+//! two return results. First come the free public search endpoints of
+//! Parallel and Exa (real indexes with long excerpts, the same keyless path
+//! oh-my-pi uses), then keyless HTML engines; a
 //! self-hosted SearXNG, the Brave Search API and Tavily join when configured;
 //! the local browser is the last resort when the engines block plain requests.
 
@@ -17,6 +19,8 @@ use crate::llm::ToolSpec;
 
 /// Backend ids in the default order (Settings can reorder or drop them).
 pub const BACKENDS: &[(&str, &str)] = &[
+    ("parallel", "Parallel (no key, free public endpoint)"),
+    ("exa", "Exa (no key, free public endpoint)"),
     ("searxng", "SearXNG (your own instance)"),
     ("brave", "Brave Search API (key)"),
     ("tavily", "Tavily (key)"),
@@ -65,6 +69,16 @@ impl Fresh {
             Fresh::Year => "year",
         }
     }
+    /// The first day still inside the window, as `YYYY-MM-DD`.
+    fn since(self) -> String {
+        let days = match self {
+            Fresh::Day => 1,
+            Fresh::Week => 7,
+            Fresh::Month => 31,
+            Fresh::Year => 365,
+        };
+        (chrono::Utc::now().date_naive() - chrono::Days::new(days)).format("%Y-%m-%d").to_string()
+    }
     fn letter(self) -> &'static str {
         &self.word()[..1]
     }
@@ -83,6 +97,8 @@ impl Fresh {
 }
 
 pub enum Backend {
+    Parallel { endpoint: String },
+    Exa { endpoint: String },
     Searxng { base_url: String },
     Brave { key: String, endpoint: String },
     Tavily { key: String, endpoint: String },
@@ -92,6 +108,10 @@ pub enum Backend {
     Browser { browser: Arc<Browser>, settings: BrowserSettings },
 }
 
+pub const PARALLEL_MCP_URL: &str = "https://search.parallel.ai/mcp";
+pub const EXA_MCP_URL: &str = "https://mcp.exa.ai/mcp";
+/// Parallel and Exa excerpts run to thousands of characters; this keeps eight results under the tool output cap.
+const SNIPPET_CHARS: usize = 1_200;
 pub const TAVILY_URL: &str = "https://api.tavily.com/search";
 pub const BRAVE_URL: &str = "https://api.search.brave.com/res/v1/web/search";
 pub const BING_URL: &str = "https://www.bing.com/search";
@@ -112,6 +132,8 @@ pub fn backends(order: &[String], a: &Available) -> Vec<Backend> {
     order
         .iter()
         .filter_map(|id| match id.as_str() {
+            "parallel" => Some(Backend::Parallel { endpoint: PARALLEL_MCP_URL.into() }),
+            "exa" => Some(Backend::Exa { endpoint: EXA_MCP_URL.into() }),
             "searxng" if !a.searxng_url.is_empty() => Some(Backend::Searxng { base_url: a.searxng_url.trim_end_matches('/').into() }),
             "brave" => a.brave_key.clone().map(|key| Backend::Brave { key, endpoint: BRAVE_URL.into() }),
             "tavily" => a.tavily_key.clone().map(|key| Backend::Tavily { key, endpoint: TAVILY_URL.into() }),
@@ -127,6 +149,8 @@ pub fn backends(order: &[String], a: &Available) -> Vec<Backend> {
 impl Backend {
     pub fn name(&self) -> &'static str {
         match self {
+            Backend::Parallel { .. } => "Parallel",
+            Backend::Exa { .. } => "Exa",
             Backend::Searxng { .. } => "SearXNG",
             Backend::Brave { .. } => "Brave Search",
             Backend::Tavily { .. } => "Tavily",
@@ -140,6 +164,15 @@ impl Backend {
     async fn search(&self, client: &reqwest::Client, query: &str, max: usize, fresh: Option<Fresh>) -> Result<Vec<Hit>, String> {
         let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
         let hits = match self {
+            // Both understand `after:YYYY-MM-DD` in the query text, which is how oh-my-pi passes recency to them.
+            Backend::Parallel { endpoint } => {
+                let q = fresh.map(|f| format!("{query} after:{}", f.since())).unwrap_or_else(|| query.to_string());
+                parse_parallel(&mcp_call(client, endpoint, "web_search", json!({ "objective": query, "search_queries": [q] })).await?)?
+            }
+            Backend::Exa { endpoint } => {
+                let q = fresh.map(|f| format!("{query} after:{}", f.since())).unwrap_or_else(|| query.to_string());
+                parse_exa(&mcp_call(client, endpoint, "web_search_exa", json!({ "query": q, "numResults": max })).await?)
+            }
             Backend::Searxng { base_url } => {
                 let mut q = vec![("q", query.to_string()), ("format", "json".into())];
                 q.extend(fresh.map(|f| ("time_range", f.word().into())));
@@ -185,6 +218,81 @@ impl Backend {
         };
         Ok(hits.into_iter().take(max).collect())
     }
+}
+
+/// One MCP `tools/call` over streamable HTTP, without a session: both public
+/// endpoints answer a lone request. Returns the tool's text content.
+async fn mcp_call(client: &reqwest::Client, endpoint: &str, tool: &str, args: Value) -> Result<String, String> {
+    let res = client
+        .post(endpoint)
+        .header("Accept", "application/json, text/event-stream")
+        .header("User-Agent", concat!("Archer/", env!("CARGO_PKG_VERSION")))
+        .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": args } }))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = res.status();
+    if !status.is_success() {
+        return Err(if status.as_u16() == 429 { "rate limited (429)".into() } else { format!("answered {status}") });
+    }
+    let body = res.text().await.map_err(|e| e.to_string())?;
+    mcp_text(&body)
+}
+
+/// The text of an MCP tool result, from plain JSON or an SSE stream's `data:` lines.
+fn mcp_text(body: &str) -> Result<String, String> {
+    let message = std::iter::once(body)
+        .chain(body.lines().filter_map(|l| l.strip_prefix("data:")))
+        .filter_map(|chunk| serde_json::from_str::<Value>(chunk.trim()).ok())
+        .find(|v| v.get("result").is_some() || v.get("error").is_some())
+        .ok_or("unexpected answer: no MCP result")?;
+    if let Some(e) = message.get("error") {
+        return Err(e.get("message").and_then(Value::as_str).unwrap_or("MCP error").to_string());
+    }
+    let result = &message["result"];
+    let text: Vec<&str> = result["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect();
+    if result["isError"].as_bool() == Some(true) {
+        return Err(text.join(" ").trim().to_string());
+    }
+    Ok(text.join("\n"))
+}
+
+/// At most `SNIPPET_CHARS`, cut at a character boundary.
+fn cap(text: &str) -> String {
+    let text = text.trim();
+    match text.char_indices().nth(SNIPPET_CHARS) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_string(),
+    }
+}
+
+/// Parallel's JSON: `results[]` with `url`, `title`, `publish_date` and `excerpts[]`.
+pub fn parse_parallel(text: &str) -> Result<Vec<Hit>, String> {
+    let v: Value = serde_json::from_str(text).map_err(|e| format!("unexpected answer: {e}"))?;
+    Ok(v["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|r| {
+            let excerpts: Vec<&str> = r["excerpts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let s = |k: &str| r[k].as_str().unwrap_or_default().trim().to_string();
+            Hit { title: s("title"), url: s("url"), snippet: cap(&excerpts.join(" … ")), date: Some(s("publish_date")).filter(|d| !d.is_empty()) }
+        })
+        .filter(|h| h.url.starts_with("http"))
+        .collect())
+}
+
+/// Exa's text: blocks of `Title:`, `URL:`, `Published:` lines and `Highlights:` (or `Text:`), split by `---`.
+pub fn parse_exa(text: &str) -> Vec<Hit> {
+    text.split("\n---\n")
+        .filter_map(|block| {
+            let field = |k: &str| block.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+            let body = ["Highlights:", "Text:"].iter().find_map(|k| block.split_once(k)).map(|(_, b)| b).unwrap_or_default();
+            let date = field("Published:").map(|d| d.get(..10).unwrap_or(&d).to_string());
+            Some(Hit { title: field("Title:").unwrap_or_default(), url: field("URL:")?, snippet: cap(body), date })
+        })
+        .filter(|h| h.url.starts_with("http"))
+        .collect()
 }
 
 async fn json_get(req: reqwest::RequestBuilder) -> Result<Value, String> {
@@ -483,6 +591,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn keyless_mcp_backends_parse_both_answer_shapes() {
+        let server = MockServer::start().await;
+        let parallel = json!({"results": [{"url": "https://vgc.example/gta", "title": "GTA 6 update", "publish_date": "2026-11-30", "excerpts": ["Fixes 120 bugs.", "Out now."]}]});
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path("/p"))
+            .and(wiremock::matchers::body_partial_json(json!({"method": "tools/call", "params": {"name": "web_search"}})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": parallel.to_string()}]}})))
+            .mount(&server)
+            .await;
+        let exa = "Title: Patch 1.003\nURL: https://push.example/gta\nPublished: 2026-11-30T10:35:00.000Z\nAuthor: L\nHighlights:\n- Fixed a crash\n\n---\n\nTitle: Other\nURL: https://other.example/\nHighlights:\nx";
+        let sse = format!("event: message\ndata: {}\n\n", json!({"result": {"content": [{"type": "text", "text": exa}]}}));
+        Mock::given(method("POST")).and(wiremock::matchers::path("/e")).respond_with(ResponseTemplate::new(200).set_body_string(sse)).mount(&server).await;
+        let s = WebSearch { backends: vec![Backend::Parallel { endpoint: format!("{}/p", server.uri()) }, Backend::Exa { endpoint: format!("{}/e", server.uri()) }] };
+        let out = s.run("gta 6 update", 5, None).await.unwrap();
+        assert!(out.starts_with("Results from Parallel + Exa:"), "{out}");
+        assert!(out.contains("[1] GTA 6 update\nhttps://vgc.example/gta (2026-11-30)\nFixes 120 bugs. … Out now."), "{out}");
+        assert!(out.contains("https://push.example/gta (2026-11-30)\n- Fixed a crash"), "{out}");
+        assert_eq!(mcp_text(r#"{"result": {"isError": true, "content": [{"type": "text", "text": "quota"}]}}"#), Err("quota".into()));
+    }
+
+    #[tokio::test]
     async fn cascade_falls_through_blocked_engines_and_says_so() {
         let server = MockServer::start().await;
         Mock::given(method("POST")).respond_with(ResponseTemplate::new(202).set_body_string("<div id=\"anomaly-modal\">")).mount(&server).await;
@@ -523,8 +652,8 @@ mod tests {
     #[tokio::test]
     #[ignore = "talks to the real search engines"]
     async fn live_keyless_cascade() {
-        let order: Vec<String> = ["duckduckgo", "mojeek", "bing"].map(String::from).into();
-        let out = WebSearch { backends: backends(&order, &Available::default()) }.run("rust programming language", 3, Some(Fresh::Month)).await;
+        let order: Vec<String> = ["parallel", "exa", "duckduckgo", "mojeek", "bing"].map(String::from).into();
+        let out = WebSearch { backends: backends(&order, &Available::default()) }.run("GTA 6 latest update patch notes", 6, Some(Fresh::Week)).await;
         println!("{out:?}");
         assert!(out.unwrap().contains("[1]"));
     }
@@ -533,9 +662,9 @@ mod tests {
     fn unconfigured_backends_are_skipped() {
         let order: Vec<String> = BACKENDS.iter().map(|(id, _)| id.to_string()).collect();
         let names: Vec<_> = backends(&order, &Available::default()).iter().map(Backend::name).collect();
-        assert_eq!(names, ["Bing", "DuckDuckGo", "Mojeek"], "keyless engines only, no keys sent anywhere");
+        assert_eq!(names, ["Parallel", "Exa", "Bing", "DuckDuckGo", "Mojeek"], "keyless backends only, no keys sent anywhere");
         let a = Available { searxng_url: "http://nas:8888/".into(), tavily_key: Some("k".into()), ..Available::default() };
-        assert_eq!(backends(&order, &a)[0].name(), "SearXNG");
+        assert_eq!(backends(&order, &a)[2].name(), "SearXNG");
         assert_eq!(backends(&["mojeek".into(), "bing".into()], &a).iter().map(Backend::name).collect::<Vec<_>>(), ["Mojeek", "Bing"]);
     }
 }

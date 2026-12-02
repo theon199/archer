@@ -15,7 +15,8 @@ use crate::tools::safety::ApprovalRequest;
 use crate::tools::session::{Question, TodoItem};
 
 /// Model calls per user turn before giving up, so a looping model can't run forever.
-pub const MAX_ROUNDS: usize = 10;
+// ponytail: a plain cap; research questions take a dozen or more search/fetch rounds.
+pub const MAX_ROUNDS: usize = 25;
 
 /// Live progress for the UI.
 #[derive(Debug, Clone, PartialEq, Serialize)]

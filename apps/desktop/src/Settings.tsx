@@ -59,6 +59,7 @@ export type SettingsView = {
   has_brave_key: boolean
   search_backends: string[]
   searxng_url: string
+  search_keyless_mcp_added: boolean
   /** Every search backend: (id, label). */
   search_backend_list: [string, string][]
   /** (id, name, base URL, suggested model) */
@@ -187,6 +188,7 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
     brave_key: braveKey,
     search_backends: searchOrder,
     searxng_url: searxng,
+    search_keyless_mcp_added: initial.search_keyless_mcp_added,
   })
 
   async function pick(list: string[], set: (l: string[]) => void, title: string) {
