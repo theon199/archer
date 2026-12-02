@@ -56,6 +56,11 @@ export type SettingsView = {
   docker_image: string
   has_xai_key: boolean
   has_speech_key: boolean
+  has_brave_key: boolean
+  search_backends: string[]
+  searxng_url: string
+  /** Every search backend: (id, label). */
+  search_backend_list: [string, string][]
   /** (id, name, base URL, suggested model) */
   cloud_presets: [string, string, string, string][]
 }
@@ -118,6 +123,9 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
   const setExtra = <K extends keyof Extras>(k: K, v: Extras[K]) => setExtras((e) => ({ ...e, [k]: v }))
   const [xaiKey, setXaiKey] = useState<string | null>(null)
   const [speechKey, setSpeechKey] = useState<string | null>(null)
+  const [braveKey, setBraveKey] = useState<string | null>(null)
+  const [searchOrder, setSearchOrder] = useState(initial.search_backends)
+  const [searxng, setSearxng] = useState(initial.searxng_url)
   const [perms, setPerms] = useState<api.Permissions | null>(null)
   const [coding, setCoding] = useState<api.CodingStatus | null>(null)
   useEffect(() => {
@@ -176,6 +184,9 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
     ...extras,
     xai_key: xaiKey,
     speech_key: speechKey,
+    brave_key: braveKey,
+    search_backends: searchOrder,
+    searxng_url: searxng,
   })
 
   async function pick(list: string[], set: (l: string[]) => void, title: string) {
@@ -375,12 +386,25 @@ export default function Settings({ initial, onSaved, onClose }: Props) {
             </small>
           </label>
 
+          <SearchBackends all={initial.search_backend_list} order={searchOrder} onChange={setSearchOrder} />
+          <label className="field">
+            <span>SearXNG URL (optional)</span>
+            <input value={searxng} onChange={(e) => setSearxng(e.target.value)} placeholder="http://nas:8888" spellCheck={false} />
+            <small>Your own SearXNG instance with JSON output turned on (search.formats includes json). The most reliable free option.</small>
+          </label>
           <SecretField
-            label="Tavily API key"
+            label="Brave Search API key (optional)"
+            value={braveKey}
+            onChange={setBraveKey}
+            stored={initial.has_brave_key}
+            hint="From api-dashboard.search.brave.com. Used when the Brave backend is on."
+          />
+          <SecretField
+            label="Tavily API key (optional)"
             value={tavilyKey}
             onChange={setTavilyKey}
             stored={initial.has_tavily_key}
-            hint="Enables web search with cited sources. Get a key at tavily.com."
+            hint="From tavily.com. Used when the Tavily backend is on."
           />
 
           <div className="field">
@@ -735,6 +759,49 @@ function SecretField(props: {
       </div>
       <small>{value === '' && stored ? 'The saved key will be removed when you save.' : props.hint}</small>
     </label>
+  )
+}
+
+/** Web search backends: which are on, in the order they are tried. */
+function SearchBackends(props: { all: [string, string][]; order: string[]; onChange: (o: string[]) => void }) {
+  const { order, onChange } = props
+  const rows = [...order.map((id) => props.all.find((b) => b[0] === id)).filter((b): b is [string, string] => !!b), ...props.all.filter(([id]) => !order.includes(id))]
+  const move = (id: string, by: number) => {
+    const i = order.indexOf(id)
+    const next = [...order]
+    ;[next[i], next[i + by]] = [next[i + by], next[i]]
+    onChange(next)
+  }
+  return (
+    <div className="field">
+      <span>Web search</span>
+      {rows.map(([id, label]) => {
+        const i = order.indexOf(id)
+        return (
+          <div key={id} className="row search-row">
+            <label className="toggle">
+              <input type="checkbox" checked={i >= 0} onChange={(e) => onChange(e.target.checked ? [...order, id] : order.filter((x) => x !== id))} />
+              {label}
+            </label>
+            {i >= 0 && (
+              <>
+                <button type="button" className="btn ghost small-btn" disabled={i === 0} onClick={() => move(id, -1)} aria-label={`Move ${label} up`}>
+                  ↑
+                </button>
+                <button type="button" className="btn ghost small-btn" disabled={i === order.length - 1} onClick={() => move(id, 1)} aria-label={`Move ${label} down`}>
+                  ↓
+                </button>
+              </>
+            )}
+          </div>
+        )
+      })}
+      <small>
+        web_search tries these top to bottom until one returns results. Backends needing a key or URL are skipped until you add one.
+        Keyless engines sometimes show bot checks; then the next one is tried, and the local browser (when the browser tools are on)
+        is the last resort.
+      </small>
+    </div>
   )
 }
 

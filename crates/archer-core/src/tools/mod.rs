@@ -10,6 +10,7 @@ pub mod git;
 pub mod memory;
 pub mod notes;
 pub mod safety;
+pub mod search;
 pub mod session;
 pub mod terminal;
 pub mod vision;
@@ -63,8 +64,10 @@ pub struct ToolConfig {
     pub allowed_commands: Vec<safety::AllowRule>,
     pub denied_patterns: Vec<String>,
     pub notes_dir: PathBuf,
-    /// Enables `web_search` when set.
-    pub tavily_key: Option<String>,
+    /// Search backends that are set up (keys, SearXNG URL); the browser is added here when its group is on.
+    pub search: search::Available,
+    /// Backend ids for `web_search`, in the order to try them (see `search::BACKENDS`).
+    pub search_order: Vec<String>,
     /// Enables `remember`, `session_search`, `todo` and the decision journal.
     pub store: Option<Arc<Mutex<Store>>>,
     /// Shows approvals and questions to the owner. Without one, anything that
@@ -254,9 +257,12 @@ impl Registry {
             tools.push(Box::new(notes::SearchNotes { dir: config.notes_dir.clone() }));
         }
         if on("web") {
-            tools.push(Box::new(web::WebFetch));
-            if let Some(key) = config.tavily_key.clone() {
-                tools.push(Box::new(web::WebSearch { api_key: key, endpoint: web::TAVILY_URL.into() }));
+            let browser = config.browser.clone().filter(|_| on("browser")).map(|b| (b, config.browser_settings.clone()));
+            tools.push(Box::new(web::WebFetch { browser: browser.clone() }));
+            let available = search::Available { browser, ..config.search.clone() };
+            let backends = search::backends(&config.search_order, &available);
+            if !backends.is_empty() {
+                tools.push(Box::new(search::WebSearch { backends }));
             }
             if let Some((key, model)) = config.xai.clone() {
                 tools.push(Box::new(xsearch::XSearch { api_key: key, model, endpoint: xsearch::XAI_URL.into() }));

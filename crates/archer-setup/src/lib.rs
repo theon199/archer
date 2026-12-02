@@ -6,7 +6,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use archer_core::config::{self, CLOUD_PRESETS, DEFAULT_DOCKER_IMAGE, FallbackEndpoint, SPEECH_USER, Settings, TAVILY_USER, XAI_USER};
+use archer_core::config::{self, BRAVE_USER, CLOUD_PRESETS, DEFAULT_DOCKER_IMAGE, FallbackEndpoint, SPEECH_USER, Settings, TAVILY_USER, XAI_USER};
 
 /// Keychain entry for the main model key, as `config::load_api_key` uses it.
 pub const MODEL_KEY_USER: &str = "api-key";
@@ -39,6 +39,7 @@ impl Secrets for Keychain {
 #[derive(Clone)]
 pub struct Urls {
     pub tavily: String,
+    pub brave: String,
     pub xai: String,
     pub openrouter: String,
     pub openai: String,
@@ -49,6 +50,7 @@ impl Default for Urls {
     fn default() -> Self {
         Self {
             tavily: "https://api.tavily.com/usage".into(),
+            brave: "https://api.search.brave.com/res/v1/web/search?q=archer&count=1".into(),
             xai: "https://api.x.ai/v1/models".into(),
             openrouter: "https://openrouter.ai/api/v1/key".into(),
             openai: "https://api.openai.com/v1/models".into(),
@@ -349,7 +351,7 @@ impl<'a, R: BufRead, W: Write, S: Secrets> Setup<'a, R, W, S> {
         self.say("Archer setup. Each step says what it needs; nothing outside changes unless you choose it.");
         self.say("Keys go into the system keychain and are never printed.");
         self.model();
-        self.tavily();
+        self.web_search();
         self.voice();
         self.wake();
         self.x_search();
@@ -396,10 +398,47 @@ impl<'a, R: BufRead, W: Write, S: Secrets> Setup<'a, R, W, S> {
         a
     }
 
-    fn tavily(&mut self) {
-        self.simple_key("Web search (Tavily)", "Lets the model search the web with cited sources. Needs a Tavily key (tavily.com).", TAVILY_USER, "Tavily API key", |u, k| {
-            (u.tavily.clone(), vec![("authorization", bearer(k))])
-        });
+    fn web_search(&mut self) {
+        let mut extras = Vec::new();
+        if !self.settings.searxng_url.is_empty() {
+            extras.push(format!("SearXNG at {}", self.settings.searxng_url));
+        }
+        for (user, name) in [(BRAVE_USER, "Brave key"), (TAVILY_USER, "Tavily key")] {
+            if self.saved(user) {
+                extras.push(format!("{name} saved"));
+            }
+        }
+        let current = (!extras.is_empty()).then(|| format!("keyless engines plus {}", extras.join(", ")));
+        let a = self.choose(
+            "Web search",
+            "Works with no setup: web_search tries keyless engines (Bing, DuckDuckGo, Mojeek) in turn, then the local browser. They sometimes show bot checks, so you can add sturdier backends: your own SearXNG instance (free, most reliable), a Brave Search API key or a Tavily key. All optional.",
+            current,
+        );
+        if a == Answer::Setup {
+            if self.yes("Use a SearXNG instance?", !self.settings.searxng_url.is_empty()) {
+                let url = self.ask("SearXNG base URL (JSON output must be on)", &self.settings.searxng_url.clone());
+                let url = url.trim_end_matches('/').to_string();
+                let probe = format!("{url}/search?q=archer&format=json");
+                match self.block(check_key(&probe, &[])) {
+                    Some(Ok(true)) => self.say("SearXNG answered with JSON."),
+                    Some(_) => self.say("SearXNG did not answer the JSON search. Check the URL and that search.formats includes json in its settings.yml."),
+                    None => {}
+                }
+                self.settings.searxng_url = url;
+            }
+            if self.yes("Add a Brave Search API key?", false) {
+                let _ = self.key(BRAVE_USER, "Brave Search API key", |u, k| (u.brave.clone(), vec![("x-subscription-token", k.to_string())]));
+            }
+            if self.yes("Add a Tavily key?", false) {
+                let _ = self.key(TAVILY_USER, "Tavily API key", |u, k| (u.tavily.clone(), vec![("authorization", bearer(k))]));
+            }
+        }
+        let note = if self.settings.searxng_url.is_empty() && !self.saved(BRAVE_USER) && !self.saved(TAVILY_USER) {
+            "keyless engines".to_string()
+        } else {
+            "keyless engines plus configured backends".to_string()
+        };
+        self.summary.push(("Web search", if a == Answer::Later { Status::Attention } else { Status::Configured }, note));
     }
 
     fn voice(&mut self) {
@@ -733,7 +772,7 @@ mod tests {
     #[test]
     fn a_section_edits_only_its_fields_and_keys_stay_secret() {
         let mut secrets = Fake { typed: vec!["xai-secret-123".into()], ..Fake::default() };
-        // model: keep; tavily: skip; voice: skip; wake: skip; X: set up + model; rest skip.
+        // model: keep; web search: skip; voice: skip; wake: skip; X: set up + model; rest skip.
         let input = std::io::Cursor::new("k\nn\nn\nn\ns\ngrok-x\n".to_string() + &"\n".repeat(30));
         let mut out = Vec::new();
         let mut s = Setup::new(input, &mut out, &mut secrets, base(), None);

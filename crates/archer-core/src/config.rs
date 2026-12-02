@@ -17,6 +17,8 @@ const FILE: &str = "settings.json";
 pub const KEYRING_SERVICE: &str = "dev.archer.desktop";
 const KEYRING_USER: &str = "api-key";
 pub const TAVILY_USER: &str = "tavily-api-key";
+/// Brave Search API key for the `brave` search backend.
+pub const BRAVE_USER: &str = "brave-search-api-key";
 const VISION_USER: &str = "vision-api-key";
 /// xAI key for `x_search`.
 pub const XAI_USER: &str = "xai-api-key";
@@ -104,6 +106,10 @@ pub struct Settings {
     pub x_search_model: String,
     /// Image for coding mode's Docker sandbox.
     pub docker_image: String,
+    /// `web_search` backends in the order they are tried (ids from `tools::search::BACKENDS`).
+    pub search_backends: Vec<String>,
+    /// Base URL of the owner's SearXNG instance (JSON output enabled); empty skips it.
+    pub searxng_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -176,6 +182,8 @@ impl Default for Settings {
             wake_word_threshold: 0.5,
             x_search_model: "grok-4.5".into(),
             docker_image: DEFAULT_DOCKER_IMAGE.into(),
+            search_backends: crate::tools::search::BACKENDS.iter().map(|(id, _)| id.to_string()).collect(),
+            searxng_url: String::new(),
         }
     }
 }
@@ -261,6 +269,12 @@ impl Settings {
         if self.docker_image.is_empty() {
             self.docker_image = DEFAULT_DOCKER_IMAGE.into();
         }
+        let mut seen = std::collections::HashSet::new();
+        self.search_backends.retain(|b| crate::tools::search::BACKENDS.iter().any(|(id, _)| id == b) && seen.insert(b.clone()));
+        self.searxng_url = self.searxng_url.trim().trim_end_matches('/').to_string();
+        if !self.searxng_url.is_empty() {
+            check_url(&self.searxng_url, "SearXNG URL")?;
+        }
         Ok(self)
     }
 
@@ -306,6 +320,7 @@ impl Settings {
             denied_patterns: self.denied_patterns.clone(),
             notes_dir,
             browser_settings: crate::tools::browser::BrowserSettings { cdp_url: self.browser_cdp_url.clone(), path: self.browser_path.clone() },
+            search_order: self.search_backends.clone(),
             ..ToolConfig::default()
         }
     }

@@ -409,6 +409,37 @@ impl Browser {
     }
 }
 
+/// A page loaded by the local browser for `web_fetch` and the search fallback.
+pub struct Rendered {
+    pub url: String,
+    pub html: String,
+    pub text: String,
+}
+
+impl Browser {
+    /// Loads `url` in a throwaway tab, gives scripts a moment to run, and
+    /// returns the final URL, HTML and visible text. The tab is closed after.
+    pub async fn render(&self, settings: &BrowserSettings, url: &str) -> Result<Rendered, String> {
+        let (http, target) = {
+            let mut guard = self.session.lock().await;
+            let session = self.ensure(&mut guard, settings).await?;
+            (session.http.clone(), self.new_tab(&session.http).await?)
+        };
+        let result = async {
+            let cdp = Cdp::connect(target.ws.as_deref().ok_or("the new tab has no DevTools address")?).await?;
+            navigate(&cdp, url).await?;
+            // ponytail: fixed settle time for client-side rendering; wait on network idle if pages come back half-built.
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            let v = cdp.eval("({ url: location.href, html: document.documentElement.outerHTML, text: document.body ? document.body.innerText : '' })").await?;
+            let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+            Ok(Rendered { url: field("url"), html: field("html"), text: field("text") })
+        }
+        .await;
+        let _ = self.http.get(format!("{http}/json/close/{}", target.id)).send().await;
+        result
+    }
+}
+
 /// `http://host:port` from a DevTools URL given as http(s) or ws(s).
 fn http_base(raw: &str) -> Result<String, String> {
     let u = url::Url::parse(raw.trim()).map_err(|e| format!("the DevTools URL in Settings is not valid: {e}"))?;

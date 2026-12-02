@@ -295,7 +295,12 @@ pub(crate) async fn run_turn(
     if let Some(groups) = &conversation.tool_groups {
         tool_config.enabled.retain(|g| groups.contains(g));
     }
-    tool_config.tavily_key = config::load_tavily_key()?;
+    tool_config.search = archer_core::tools::search::Available {
+        searxng_url: settings.searxng_url.clone(),
+        brave_key: config::load_secret(config::BRAVE_USER)?,
+        tavily_key: config::load_tavily_key()?,
+        browser: None,
+    };
     tool_config.store = Some(state.store.clone());
     tool_config.host = host;
     tool_config.conversation_id = Some(conversation_id);

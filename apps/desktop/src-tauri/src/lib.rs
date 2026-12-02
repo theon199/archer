@@ -28,6 +28,9 @@ struct SettingsView {
     has_vision_key: bool,
     has_xai_key: bool,
     has_speech_key: bool,
+    has_brave_key: bool,
+    /// Every web search backend: (id, label).
+    search_backend_list: &'static [(&'static str, &'static str)],
     /// One-click cloud endpoints: (id, name, base URL, suggested model).
     cloud_presets: &'static [(&'static str, &'static str, &'static str, &'static str)],
     /// Every tool group, for the toggles: (id, label).
@@ -59,6 +62,8 @@ struct SettingsInput {
     xai_key: Option<String>,
     #[serde(default)]
     speech_key: Option<String>,
+    #[serde(default)]
+    brave_key: Option<String>,
     /// Fallback endpoint id to key; same convention as `api_key` per entry.
     #[serde(default)]
     fallback_keys: HashMap<String, String>,
@@ -98,6 +103,8 @@ fn view(app: &AppHandle, settings: Settings) -> Result<SettingsView, String> {
         has_vision_key: config::load_vision_key()?.is_some(),
         has_xai_key: config::load_secret(config::XAI_USER)?.is_some(),
         has_speech_key: config::load_secret(config::SPEECH_USER)?.is_some(),
+        has_brave_key: config::load_secret(config::BRAVE_USER)?.is_some(),
+        search_backend_list: archer_core::tools::search::BACKENDS,
         cloud_presets: config::CLOUD_PRESETS,
         tool_groups: GROUPS,
         notes_dir: notes_dir(app)?,
@@ -132,6 +139,9 @@ fn save_settings(app: AppHandle, input: SettingsInput) -> Result<SettingsView, S
     }
     if let Some(key) = &input.speech_key {
         config::store_secret(config::SPEECH_USER, key)?;
+    }
+    if let Some(key) = &input.brave_key {
+        config::store_secret(config::BRAVE_USER, key)?;
     }
     for (id, key) in &input.fallback_keys {
         if settings.fallback_endpoints.iter().any(|f| f.id == *id) {

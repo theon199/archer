@@ -10,7 +10,7 @@ make setup
 
 On Windows without `make`, run `scripts\setup.ps1` in PowerShell.
 
-It builds a small setup tool (`crates/archer-setup`) and walks through each optional feature in order: model endpoint, Tavily web search, voice, wake word, X search, desktop control, coding mode and Docker, and the optional cloud presets, then checks for a Chromium-family browser. For each one it says what the feature does and needs, shows what is already configured, and lets you set it up, skip it or leave it for later.
+It builds a small setup tool (`crates/archer-setup`) and walks through each optional feature in order: model endpoint, web search, voice, wake word, X search, desktop control, coding mode and Docker, and the optional cloud presets, then checks for a Chromium-family browser. For each one it says what the feature does and needs, shows what is already configured, and lets you set it up, skip it or leave it for later.
 
 - Keys are read with hidden input, checked with a cheap request where the service allows it, and stored in the OS keychain under the same names the app uses. They are never printed.
 - Model files (whisper.cpp, Piper, openWakeWord) can be downloaded from known links. The tool shows the size and downloads only after you confirm.
@@ -26,7 +26,7 @@ Everything the setup tool does can also be done in Archer's Settings.
 | Feature | Where | What it needs |
 | --- | --- | --- |
 | Model endpoint | Settings, top | Base URL with `/v1`, model, optional key |
-| Web search | Settings > Tavily API key | A key from tavily.com |
+| Web search | Settings > Web search | Nothing: keyless engines work by default. Optional upgrades: your own SearXNG instance with JSON output on (most reliable, free), a Brave Search API key, or a Tavily key. Turn on the browser tools for the local browser fallback |
 | Voice, speech to text | Settings > Voice | Local: a whisper.cpp model such as `ggml-base.en.bin` and `whisper-cli` (macOS: `brew install whisper-cpp`; elsewhere build https://github.com/ggml-org/whisper.cpp). API: an OpenAI-compatible endpoint with `/audio/transcriptions` and its key |
 | Voice, spoken replies | Settings > Voice | Local: a Piper voice (`.onnx` with its `.onnx.json`) and `piper` (`python3 -m pip install piper-tts`). API: the same endpoint's `/audio/speech` |
 | Wake word | Settings > Voice > Wake word | Python 3 with `python3 -m pip install openwakeword sounddevice`, and an openWakeWord model file. "Hey Archer" needs a custom model (see the training notes at https://github.com/dscripka/openWakeWord); a stock phrase such as "Hey Jarvis" works meanwhile |
@@ -44,6 +44,8 @@ Known download links used by the setup tool:
 Files downloaded by the setup tool go to Archer's app data folder under `models/`.
 
 ## Notes
+
+- Keyless search engines block automated requests now and then (from this machine, DuckDuckGo and Mojeek did while Bing answered). Archer moves on to the next backend and says which one answered. If they all block you, a self-hosted SearXNG is the sturdy fix: run it with Docker (`docker run -p 8888:8080 searxng/searxng`), add `json` under `search.formats` in its `settings.yml`, and put `http://localhost:8888` in Settings.
 
 - The default coding image (`mcr.microsoft.com/devcontainers/universal:2`) has many toolchains but is several GB and is pulled on the first sandboxed command, which can take a while. Smaller images such as `rust:1`, `node:22` or `python:3.12` work too.
 - The wake word listener downloads openWakeWord's small shared feature models once on first start.

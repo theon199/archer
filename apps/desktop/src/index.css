@@ -494,3 +494,5 @@ button, input, textarea { font: inherit; color: inherit; }
 .voice-fields { gap: 8px; }
 .perm-list { display: grid; gap: 4px; }
 .perm-row { align-items: center; }
+.search-row { align-items: center; gap: 4px; }
+.search-row .toggle { flex: 1; }

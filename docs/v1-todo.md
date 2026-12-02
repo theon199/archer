@@ -43,11 +43,13 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 - [x] Desktop control tool group with approvals, "Allow for this chat", password-field refusal and macOS permission checks
 - [x] Cloud presets (OpenRouter, OpenAI, Anthropic) for the fallback list
 - [x] `make setup` guided walkthrough (`crates/archer-setup`), see docs/owner-setup.md
+- [x] Web search cascade with no key needed (Bing, DuckDuckGo, Mojeek, optional SearXNG, Brave and Tavily, local browser fallback), configurable order; `web_fetch` returns main-content Markdown and renders JavaScript pages in the local browser
 
 ## To verify with real services
 
 - [ ] Streaming chat and tool calling against the DGX model
-- [ ] Web search with a real Tavily key
+- [ ] Web search with a real Tavily key, Brave key or SearXNG instance (the keyless cascade ran live once: DuckDuckGo and Mojeek refused this machine, Bing answered)
+- [ ] `web_fetch` rendering a JavaScript-only page through the local browser in the running app
 - [ ] A real MCP server (for example `uvx mcp-server-time`)
 - [ ] Keychain storage on each platform
 - [ ] Terminal and process tools on Windows (`cmd /C` and `taskkill /T` are untested)

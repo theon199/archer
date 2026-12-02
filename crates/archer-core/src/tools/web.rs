@@ -1,4 +1,5 @@
-//! Fetch a public web page as plain text.
+//! Fetch a public web page as Markdown (main content only), rendering it in
+//! the local browser when it needs JavaScript and the browser tools are on.
 //!
 //! Only public addresses are allowed, so a prompt-injected model can't reach
 //! localhost, the LAN or the tailnet. The resolved address is pinned for the
@@ -13,18 +14,23 @@ use reqwest::Url;
 use reqwest::header::{CONTENT_TYPE, LOCATION};
 use serde_json::{Value, json};
 
+use super::browser::{Browser, BrowserSettings};
 use super::{Tool, ToolResult, arg};
 use crate::llm::ToolSpec;
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-pub struct WebFetch;
+pub struct WebFetch {
+    /// Renders pages that need JavaScript (set when the browser tools are on).
+    pub browser: Option<(std::sync::Arc<Browser>, BrowserSettings)>,
+}
 
 impl Tool for WebFetch {
     fn spec(&self) -> ToolSpec {
         ToolSpec::function(
             "web_fetch",
-            "Download a public http(s) page and return its text. Redirects are reported, not followed.",
+            "Download a public http(s) page and return its main content as Markdown. Pages that need JavaScript are \
+             rendered in the local browser when the browser tools are on. Redirects are reported, not followed.",
             json!({
                 "type": "object",
                 "properties": { "url": { "type": "string" } },
@@ -34,11 +40,39 @@ impl Tool for WebFetch {
     }
 
     fn call(&self, args: Value) -> BoxFuture<'_, ToolResult> {
-        async move { fetch(arg(&args, "url")?).await }.boxed()
+        async move { fetch_with(arg(&args, "url")?, self.browser.as_ref()).await }.boxed()
     }
 }
 
 pub async fn fetch(raw: &str) -> ToolResult {
+    fetch_with(raw, None).await
+}
+
+/// The readable part of a page as Markdown: `<article>` or `<main>` when
+/// present, without scripts, navigation, headers, footers, forms and asides.
+pub fn readable(html: &str) -> String {
+    let re = |p: &str| regex::Regex::new(p).expect("static pattern");
+    let inner = ["article", "main"].iter().find_map(|t| {
+        let (open, close) = (re(&format!(r"(?is)<{t}[\s>]")), format!("</{t}>"));
+        let start = open.find(html)?.start();
+        let end = html.to_ascii_lowercase().rfind(&close)? + close.len();
+        (end > start).then(|| &html[start..end])
+    });
+    let mut body = inner.unwrap_or(html).to_string();
+    for tag in ["script", "style", "noscript", "svg", "nav", "header", "footer", "aside", "form", "iframe"] {
+        body = re(&format!(r"(?is)<{tag}[\s>].*?</{tag}>")).replace_all(&body, "").into_owned();
+    }
+    let text = html2text::from_read(body.as_bytes(), 100).unwrap_or_default();
+    regex::Regex::new(r"\n{3,}").expect("static pattern").replace_all(text.trim(), "\n\n").into_owned()
+}
+
+/// Little text but scripts on the page: it is probably built in the browser.
+fn needs_js(html: &str, text: &str) -> bool {
+    let lower = text.to_lowercase();
+    (text.chars().count() < 400 && html.contains("<script")) || lower.contains("enable javascript") || lower.contains("javascript is required")
+}
+
+async fn fetch_with(raw: &str, browser: Option<&(std::sync::Arc<Browser>, BrowserSettings)>) -> ToolResult {
     let url = Url::parse(raw.trim()).map_err(|e| format!("invalid URL: {e}"))?;
     if !matches!(url.scheme(), "http" | "https") {
         return Err("only http and https URLs are allowed".into());
@@ -76,83 +110,24 @@ pub async fn fetch(raw: &str) -> ToolResult {
     }
 
     if content_type.contains("html") || content_type.is_empty() {
-        html2text::from_read(&body[..], 100).map_err(|e| format!("could not read page: {e}"))
+        let html = String::from_utf8_lossy(&body);
+        let text = readable(&html);
+        if !needs_js(&html, &text) {
+            return Ok(text);
+        }
+        let Some((b, settings)) = browser else {
+            return Ok(format!("{text}\n\n[This page seems to need JavaScript. Turning on the browser tools lets web_fetch render it.]"));
+        };
+        let page = b.render(settings, url.as_str()).await.map_err(|e| format!("the page needs JavaScript and the browser could not render it: {e}"))?;
+        // The page may have redirected itself somewhere private while rendering.
+        let landed = Url::parse(&page.url).map_err(|e| format!("rendered page has a bad URL: {e}"))?;
+        public_addr(&landed).await.map_err(|e| format!("refused after rendering: {e}"))?;
+        let md = readable(&page.html);
+        Ok(format!("[Rendered with the local browser: {landed}]\n\n{}", if md.is_empty() { page.text } else { md }))
     } else if content_type.starts_with("text/") || content_type.contains("json") || content_type.contains("xml") {
         Ok(String::from_utf8_lossy(&body).into_owned())
     } else {
         Err(format!("unsupported content type: {content_type}"))
-    }
-}
-
-pub const TAVILY_URL: &str = "https://api.tavily.com/search";
-
-/// Web search through Tavily. Results carry URLs so the model can cite them.
-pub struct WebSearch {
-    pub api_key: String,
-    /// [`TAVILY_URL`] outside tests.
-    pub endpoint: String,
-}
-
-#[derive(serde::Deserialize)]
-struct SearchResponse {
-    #[serde(default)]
-    results: Vec<SearchHit>,
-}
-
-#[derive(serde::Deserialize)]
-struct SearchHit {
-    title: String,
-    url: String,
-    #[serde(default)]
-    content: String,
-}
-
-impl Tool for WebSearch {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec::function(
-            "web_search",
-            "Search the web. Returns numbered results with URLs; cite the URLs you rely on.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string" },
-                    "max_results": { "type": "integer", "minimum": 1, "maximum": 10 }
-                },
-                "required": ["query"]
-            }),
-        )
-    }
-
-    fn call(&self, args: Value) -> BoxFuture<'_, ToolResult> {
-        async move {
-            let query = arg(&args, "query")?;
-            let max = args.get("max_results").and_then(Value::as_u64).unwrap_or(5).clamp(1, 10);
-            let res = reqwest::Client::new()
-                .post(&self.endpoint)
-                .bearer_auth(&self.api_key)
-                .timeout(Duration::from_secs(30))
-                .json(&json!({ "query": query, "max_results": max }))
-                .send()
-                .await
-                .map_err(|e| format!("search request failed: {e}"))?;
-            let status = res.status();
-            if !status.is_success() {
-                let body = res.text().await.unwrap_or_default();
-                return Err(format!("search failed ({status}): {}", body.chars().take(300).collect::<String>()));
-            }
-            let body: SearchResponse = res.json().await.map_err(|e| format!("unexpected search response: {e}"))?;
-            if body.results.is_empty() {
-                return Ok(format!("No results for \"{query}\"."));
-            }
-            Ok(body
-                .results
-                .iter()
-                .enumerate()
-                .map(|(i, h)| format!("[{}] {}\n{}\n{}", i + 1, h.title, h.url, h.content.trim()))
-                .collect::<Vec<_>>()
-                .join("\n\n"))
-        }
-        .boxed()
     }
 }
 
@@ -220,21 +195,15 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn search_formats_numbered_results_with_urls() {
-        use wiremock::matchers::{header, method};
-        use wiremock::{Mock, MockServer, ResponseTemplate};
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(header("authorization", "Bearer tvly-test"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "results": [{"title": "Rust", "url": "https://rust-lang.org", "content": " A language. "}]
-            })))
-            .mount(&server)
-            .await;
-        let tool = WebSearch { api_key: "tvly-test".into(), endpoint: server.uri() };
-        let out = tool.call(json!({"query": "rust"})).await.unwrap();
-        assert_eq!(out, "[1] Rust\nhttps://rust-lang.org\nA language.");
+    #[test]
+    fn readable_keeps_the_article_and_spots_script_pages() {
+        let page = "<html><body><nav>Home | About</nav><article><h1>Title</h1><p>Body text.</p><script>x()</script></article><footer>(c)</footer></body></html>";
+        let md = readable(page);
+        assert!(md.contains("# Title") && md.contains("Body text."), "{md}");
+        assert!(!md.contains("Home") && !md.contains("x()") && !md.contains("(c)"), "{md}");
+        let app = "<html><body><div id=root></div><script src=app.js></script></body></html>";
+        assert!(needs_js(app, &readable(app)));
+        assert!(!needs_js(page, &"word ".repeat(100)));
     }
 
     #[tokio::test]
