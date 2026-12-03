@@ -1,7 +1,7 @@
 import { Command } from 'cmdk'
 import {
-  ArrowLeft, BookText, Brain, Box, CalendarClock, Check, CornerDownLeft, Download, MessageSquare, PanelLeft, Search, Settings, SquarePen,
-  SquareTerminal, Wand2,
+  ArrowLeft, BookText, BowArrow, Brain, Box, CalendarClock, Check, CornerDownLeft, Download, MessageSquare, PanelLeft, Search, Settings, SquarePen,
+  SquareTerminal,
 } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useEffect, useState, type ReactNode } from 'react'
@@ -91,7 +91,7 @@ export default function CommandPalette(props: {
                   <Item icon={<Brain {...ICON} />} label="Memory" onSelect={run(() => props.onPanel('memory'))} />
                   <Item icon={<BookText {...ICON} />} label="Journal" onSelect={run(() => props.onPanel('journal'))} />
                   <Item icon={<CalendarClock {...ICON} />} label="Schedules" onSelect={run(() => props.onPanel('schedules'))} />
-                  <Item icon={<Wand2 {...ICON} />} label="Skills" onSelect={run(() => props.onPanel('skills'))} />
+                  <Item icon={<BowArrow {...ICON} />} label="Quiver" value="Quiver skills" meta="skills" onSelect={run(() => props.onPanel('skills'))} />
                   <Item icon={<Download {...ICON} />} label="Export chats" onSelect={run(() => props.onPanel('export'))} />
                 </Command.Group>
                 {props.conversations.length > 0 && (

@@ -1,4 +1,4 @@
-import { BookText, Brain, CalendarClock, Download, PanelLeft, Search, Settings as Gear, SquarePen, SquareTerminal, Wand2, X } from 'lucide-react'
+import { BookText, BowArrow, Brain, CalendarClock, Download, PanelLeft, Search, Settings as Gear, SquarePen, SquareTerminal, X } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useEffect, useState, type ReactNode } from 'react'
 import * as api from './api.ts'
@@ -8,6 +8,18 @@ export type PanelName = 'settings' | 'memory' | 'journal' | 'schedules' | 'skill
 export type Connection = { state: 'checking' | 'online' | 'offline' | 'unset'; detail: string }
 
 const ICON = { size: 16, strokeWidth: 1.5 }
+
+/** The A.R.C.H.E.R. monogram: an A whose crossbar is a loosed arrow, after the deck logo. */
+export function ArcherMark({ size = 18 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d="M6.5 27.5 C9 20 12 13 16 5.5 C18.5 12 21 19.5 23.5 27.5" strokeWidth={2} />
+      <path d="M4 21.5 L28 9.5" strokeWidth={1.6} />
+      <path d="M23.4 9.4 L28 9.5 L25.6 13.4" strokeWidth={1.6} />
+      <path d="M3.3 20 L5.2 20.9 L4.8 22.8 M5.1 19.1 L7 20 L6.6 21.9" strokeWidth={1.3} />
+    </svg>
+  )
+}
 
 /** Today, Yesterday, Previous 7 Days, then Older, by last activity. */
 export function groupByRecency(list: api.Conversation[], now = new Date()) {
@@ -64,7 +76,9 @@ export default function Sidebar(props: {
       <div className="sidebar-inner">
         <div className="sidebar-head" data-tauri-drag-region>
           <SidebarToggle open={props.open} onToggle={props.onToggle} />
-          <span className="brand">Archer</span>
+          <span className="brand">
+            <ArcherMark /> Archer
+          </span>
         </div>
         <button className="new-chat" onClick={props.onNewChat}>
           <SquarePen size={15} strokeWidth={1.5} /> New chat <kbd className="kbd">⌘N</kbd>
@@ -91,7 +105,7 @@ export default function Sidebar(props: {
               </span>
             </button>
           ))}
-          {!hits && props.conversations.length === 0 && <p className="muted small-text search-empty">Your chats will show up here.</p>}
+          {!hits && props.conversations.length === 0 && <p className="muted small-text search-empty">Your chats will show up here. Nock your first one above.</p>}
           {!hits &&
             groupByRecency(props.conversations).map(([label, items]) => (
               <div key={label} role="group" aria-label={label} className="grid gap-px">
@@ -131,8 +145,8 @@ export default function Sidebar(props: {
             <WorkspaceButton label="Schedules" onClick={() => props.onPanel('schedules')}>
               <CalendarClock {...ICON} />
             </WorkspaceButton>
-            <WorkspaceButton label="Skills" onClick={() => props.onPanel('skills')}>
-              <Wand2 {...ICON} />
+            <WorkspaceButton label="Quiver (skills)" onClick={() => props.onPanel('skills')}>
+              <BowArrow {...ICON} />
             </WorkspaceButton>
             <WorkspaceButton label="Export chats" onClick={() => props.onPanel('export')}>
               <Download {...ICON} />

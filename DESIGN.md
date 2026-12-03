@@ -1,7 +1,13 @@
 # DESIGN.md: Desktop AI Harness UI Specification
 
 ## 1. Visual North Star
-- **Core Aesthetic:** Obsidian & Hairline Glass (inspired by **Resend** & **Railway**).
+- **Core Aesthetic:** Nightfield: the A.R.C.H.E.R. pitch-deck brand (Jasmine gold on blue-black ink) built on hairline glass (inspired by **Resend** & **Railway**).
+- **Archery, quietly:** The theme lives in a few deliberate places, never as decoration everywhere:
+  - The monogram (`ArcherMark` in `Sidebar.tsx`, also the app icon): an A whose crossbar is a loosed arrow, after the deck logo.
+  - The empty chat is a target face: hairline gold rings centred on the mark, with the headline "What are we aiming at?".
+  - The working indicator is a bullseye with a ring that closes on the centre ("Taking aim…").
+  - The send button is a gold arrow that nocks back in after each turn.
+  - Deck vocabulary: **Archer** (the orchestrating model), **Arrows** (multi-step workflows), **Quiver** (the skills panel: the owner's arsenal).
 - **Functional Influences:**
   - **Chat & Reading:** **Claude** (typography & reading comfort) + **LobeChat** (refined bubble polish & sidebar).
   - **Menus & Speed:** **Raycast** + **Superhuman** (`Cmd+K` command palette, clean tabbed settings, zero visual clutter).
@@ -21,26 +27,24 @@
 ---
 
 ## 3. Color Palette & Surface Layers (CSS Tokens)
-Use three distinct dark elevation layers separated by `1px` hairline borders rather than heavy drop shadows:
+The brand palette from the deck: **Jasmine** `#ECD375`, **Dusk Blue** `#345995`, **Black** `#000000`, **Sky Reflection** `#97BCDE`. Surfaces are near-black tinted toward Dusk Blue, separated by `1px` hairlines tinted with Sky Reflection:
 
-- `--bg-base`: `#0A0B0F` (Sidebar, window chrome, deepest layer)
-- `--bg-canvas`: `#101218` (Main chat canvas)
-- `--bg-surface`: `#161922` (AI chat bubbles, floating composer, settings cards)
-- `--bg-surface-hover`: `#1D212D` (Hover states, user chat bubble fill)
-- `--border-hairline`: `rgba(255, 255, 255, 0.08)` (Default `1px` structural borders)
-- `--border-bright`: `rgba(255, 255, 255, 0.15)` (Focused inputs, active cards, specular top-edge highlights)
-- `--text-primary`: `#F3F4F6` (High-legibility off-white body text)
-- `--text-secondary`: `#9CA3AF` (Timestamps, metadata, inactive sidebar items)
-- `--text-muted`: `#6B7280` (Placeholders, keyboard shortcut hints)
-- `--accent`: `#8B5CF6` (Subtle Railway-style violet focus ring & primary actions; use sparingly)
-- `--status-online`: `#22C55E` (Mint dot for connected DGX endpoint)
-- `--status-error`: `#EF4444` (Disconnected / API error indicator)
+- `--bg-base`: `#06080C` (Sidebar, window chrome, deepest layer)
+- `--bg-canvas`: `#0A0D13` (Main chat canvas)
+- `--bg-surface`: `#11161F` (Archer's bubbles, composer, cards)
+- `--bg-surface-hover`: `#182030` (Hover states)
+- `--border-hairline`: `rgba(151, 188, 222, 0.09)`; `--border-bright`: `rgba(151, 188, 222, 0.18)`
+- `--text-primary`: `#EEF1F5`; `--text-secondary`: `#98A4B6`; `--text-muted`: `#647086`
+- `--accent`: Jasmine `#ECD375`, with dark ink `#17130A` on top. Primary actions, focus, the mark. Use sparingly: gold is the arrow, not the field.
+- `--sky` `#97BCDE` and `--dusk` `#345995`: the user's bubble (dusk tint), text selection, the brain's dreaming state, code keywords.
+- `--status-online`: `#4ADE80`; `--status-error`: `#F87171` (semantic colour stays semantic).
 
-*Empty-State Detail:* Apply a very faint radial dot-grid pattern (`rgba(255, 255, 255, 0.04)`, `24px` spacing) **only** on the empty "New Chat" canvas, and fade it out once messages appear so reading stays effortless.
+*Texture:* a barely-there film grain over the whole window (after the deck cover), and a `1px` specular top highlight on raised surfaces.
 
 ---
 
 ## 4. Typography
+- **Display (wordmark, welcome headline, panel titles, markdown h1/h2, brain counts):** a high-contrast serif echoing the deck: `Cormorant Garamond` if installed, else the system serif (New York on macOS, Georgia elsewhere). Kept to system fonts so the app works offline.
 - **UI & Chat Body:** `Inter` or system sans (`-apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`)
   - Chat body: `14.5px`, line-height `1.65`, letter-spacing `-0.005em`.
 - **Code & Technical Metadata (URLs, Model IDs, Shortcuts):** `JetBrains Mono` or `Geist Mono` (`13px`, line-height `1.55`).

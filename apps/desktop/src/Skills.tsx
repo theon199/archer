@@ -35,16 +35,16 @@ export default function Skills(props: { onClose: () => void; onChange: () => voi
   }
 
   return (
-    <Panel title="Skills" wide onClose={props.onClose}>
+    <Panel title="Quiver" wide onClose={props.onClose}>
       <div className="panel-body">
         <p className="muted small-text">
-          A skill is a folder in Archer's data folder with a SKILL.md: a name and description in frontmatter, then instructions. The
+          Your quiver holds the skills Archer can draw on. A skill is a folder in Archer's data folder with a SKILL.md: a name and description in frontmatter, then instructions. The
           model sees each enabled skill's name and description and loads the rest when it needs it. It can also propose new skills,
           which you approve first.
         </p>
 
         <section className="mem-group">
-          {skills?.length === 0 && <p className="muted small-text">No skills yet.</p>}
+          {skills?.length === 0 && <p className="muted small-text">Your quiver is empty. Add a skill below.</p>}
           {skills?.map((s) => (
             <SkillRow key={s.name} skill={s} act={act} onEdit={() => setEditing({ name: s.name, text: s.text })} />
           ))}

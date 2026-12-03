@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import * as api from './api.ts'
 import Markdown from './Markdown.tsx'
 import Panel from './Panel.tsx'
+import { ArcherMark } from './Sidebar.tsx'
 import VoiceButton from './VoiceButton.tsx'
 import { speakReply, voiceStatus } from './voice.ts'
 
@@ -96,6 +97,9 @@ type Prompt =
   | { id: string; type: 'question'; question: api.Question }
 
 /** Removes every `@ref` word for `ref` (see `api.parseRefs`) from the draft. */
+/** First arrows to loose on an empty chat; a click puts one in the composer to edit or send. */
+const STARTERS = ['Set up my study session', 'What is on my calendar this week?', 'Search the web and brief me on today\'s news']
+
 function removeRef(draft: string, ref: string) {
   return draft
     .split(/(\s+)/)
@@ -534,7 +538,7 @@ export default function Chat(props: Props) {
 
   return (
     <section className={coding ? 'chat coding' : 'chat'}>
-      <header className="chat-head">
+      <header className="chat-head" data-tauri-drag-region>
         {kind === 'chat' && (
           <button
             type="button"
@@ -656,7 +660,11 @@ export default function Chat(props: Props) {
         <div className="thread">
           {messages.length === 0 && !error && (
             <div className="welcome">
-              <h1>What are we working on?</h1>
+              <div className="welcome-mark">
+                <ArcherMark size={34} />
+              </div>
+              <span className="welcome-kicker">A.R.C.H.E.R.</span>
+              <h1>What are we aiming at?</h1>
               <p className="muted">
                 {model ? (
                   <>
@@ -666,6 +674,23 @@ export default function Chat(props: Props) {
                   'Set a model in Settings to start.'
                 )}
               </p>
+              {model && (
+                <div className="starters">
+                  {STARTERS.map((s) => (
+                    <button
+                      key={s}
+                      type="button"
+                      className="starter"
+                      onClick={() => {
+                        setDraft(s)
+                        input.current?.focus()
+                      }}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {thread}
@@ -691,10 +716,8 @@ export default function Chat(props: Props) {
             ),
           )}
           {busy && !streamingText && prompts.length === 0 && (
-            <span className="typing" role="status" aria-label="Working">
-              <i />
-              <i />
-              <i />
+            <span className="typing" role="status">
+              <i aria-hidden /> Taking aim…
             </span>
           )}
           {notice && (
