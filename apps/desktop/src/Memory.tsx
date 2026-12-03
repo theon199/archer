@@ -83,7 +83,7 @@ export default function Memory({ onClose, onChange }: { onClose: () => void; onC
     : null
 
   return (
-    <Panel title="Memory" onClose={onClose} wide>
+    <Panel title="Memory" onClose={onClose} wide className="memory-panel">
       <div className="panel-body brain">
         <Brain
           items={items}
@@ -212,11 +212,23 @@ function linked(key: string, link: Link, base: string) {
   }
 }
 
+/** Long text shows two lines; click to open the rest. */
+function MemText({ text }: { text: string }) {
+  const [open, setOpen] = useState(false)
+  // ponytail: length guess, not a measured overflow check
+  if (text.length <= 120) return <span className="mem-text">{text}</span>
+  return (
+    <button type="button" className={`mem-text mem-more ${open ? 'open' : ''}`} aria-expanded={open} onClick={() => setOpen(!open)}>
+      {text}
+    </button>
+  )
+}
+
 function DreamRow({ dream: d, act, link }: { dream: api.Dream; act: Act; link: Link }) {
   const answer = (status: api.DreamStatus) => act(() => api.answerDream(d.id, status))
   return (
     <div {...linked(`d${d.id}`, link, `mem-row ${d.status === 'new' ? 'pending' : ''}`)}>
-      <span className="mem-text">{d.content}</span>
+      <MemText text={d.content} />
       {d.kind === 'guess' ? (
         <>
           <button className="btn small-btn primary" onClick={() => answer('confirmed')}>
@@ -267,7 +279,7 @@ function MemoryRow({ memory: m, act, link }: { memory: api.Memory; act: Act; lin
   }
   return (
     <div {...linked(`m${m.id}`, link, `mem-row ${m.status}`)}>
-      <span className="mem-text">{m.content}</span>
+      <MemText text={m.content} />
       {m.status === 'pending' && (
         <button className="btn small-btn primary" onClick={() => act(() => api.updateMemory(m.id, m.content, 'active'))}>
           Approve

@@ -50,7 +50,8 @@ fn prompt(memories: &[String], past: &[(String, String, String)]) -> Vec<Message
             "You are the dreaming half of Archer's memory. While the owner sleeps you look over everything known about \
              them, connect the dots, and come back with fresh thoughts. Be specific to this person; nothing generic.\n\n\
              Reply with JSON only, no prose, in this shape:\n\
-             {\"ideas\": [...], \"interests\": [...], \"guesses\": [...]}\n\n\
+             {\"ideas\": [\"...\"], \"interests\": [\"...\"], \"guesses\": [\"...\"]}\n\
+             Every item is one plain string, never an object.\n\n\
              - ideas: up to 3 projects they could build or start, each one or two sentences saying what it is and why it fits them.\n\
              - interests: up to 3 things they would probably enjoy (topics, tools, books, places, communities), one sentence each with the reason.\n\
              - guesses: up to 3 things about the owner that were never stated but likely follow from the facts. Write each as a short \
@@ -63,9 +64,24 @@ fn prompt(memories: &[String], past: &[(String, String, String)]) -> Vec<Message
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct Reply {
-    ideas: Vec<String>,
-    interests: Vec<String>,
-    guesses: Vec<String>,
+    ideas: Vec<serde_json::Value>,
+    interests: Vec<serde_json::Value>,
+    guesses: Vec<serde_json::Value>,
+}
+
+/// Models often answer `{"title": .., "why": ..}` instead of a plain string:
+/// take its string fields, in order, joined into one sentence-ish line.
+fn item_text(v: serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s,
+        serde_json::Value::Object(m) => m
+            .into_iter()
+            .filter_map(|(_, v)| v.as_str().map(|s| s.trim().trim_end_matches('.').to_string()))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(". "),
+        _ => String::new(),
+    }
 }
 
 /// (kind, content) pairs from the model's reply. Tolerates a `<think>` block
@@ -76,7 +92,7 @@ fn parse(reply: &str, seen: &[String]) -> Result<Vec<(&'static str, String)>, St
     let r: Reply = serde_json::from_str(text.get(a..=b).unwrap_or("")).map_err(|e| format!("could not read the dream: {e}"))?;
     let mut out: Vec<(&'static str, String)> = Vec::new();
     for (kind, items) in [("idea", r.ideas), ("interest", r.interests), ("guess", r.guesses)] {
-        for item in items.into_iter().map(|i| i.trim().to_string()).filter(|i| !i.is_empty() && i.chars().count() <= 500).take(PER_KIND) {
+        for item in items.into_iter().map(|i| item_text(i).trim().to_string()).filter(|i| !i.is_empty() && i.chars().count() <= 500).take(PER_KIND) {
             let key = item.to_lowercase();
             if !seen.iter().any(|s| s.to_lowercase() == key) && !out.iter().any(|(_, o)| o.to_lowercase() == key) {
                 out.push((kind, item));
@@ -119,6 +135,8 @@ mod tests {
         let got = parse(reply, &["B".into()]).unwrap();
         assert_eq!(got, [("idea", "A".to_string()), ("guess", "Likes tea".to_string())]);
         assert!(parse("no json here", &[]).is_err());
+        let objects = "{\n  \"ideas\": [\n   {\"title\": \"Tide clock\", \"why\": \"likes the sea.\"}, 7]}";
+        assert_eq!(parse(objects, &[]).unwrap(), [("idea", "Tide clock. likes the sea".to_string())]);
     }
 
     #[test]
