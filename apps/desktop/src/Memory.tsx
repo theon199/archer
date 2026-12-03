@@ -14,7 +14,7 @@ const DREAM_GROUPS: [api.DreamKind, string][] = [
 ]
 const rowId = (key: string) => `brain-${key}`
 
-/** The brain: dreams on the left, memories on the right, drawn above both lists. */
+/** The brain in the middle, dreams listed to its left and memories to its right. */
 export default function Memory({ onClose, onChange }: { onClose: () => void; onChange: () => void }) {
   const [memories, setMemories] = useState<api.Memory[] | null>(null)
   const [dreams, setDreams] = useState<Awaited<ReturnType<typeof api.listDreams>> | null>(null)
@@ -85,50 +85,6 @@ export default function Memory({ onClose, onChange }: { onClose: () => void; onC
   return (
     <Panel title="Memory" onClose={onClose} wide className="memory-panel">
       <div className="panel-body brain">
-        <Brain
-          items={items}
-          asleep={asleep}
-          dreaming={dreaming}
-          hover={hover}
-          onHover={setHover}
-          onPick={pick}
-          label={`Brain with ${active.length} memories on the right and ${shown.length} dreams on the left`}
-          left={
-            <>
-              <span className="brain-kicker">Left brain</span>
-              <span className="brain-count">{shown.length}</span>
-              <span className="brain-what">{shown.length === 1 ? 'dream' : 'dreams'}</span>
-              <span className="brain-sub">
-                {dreaming
-                  ? 'Dreaming…'
-                  : asleep
-                    ? `Wakes at ${min} memories`
-                    : fresh
-                      ? `${fresh} waiting for you`
-                      : lastDream
-                        ? `Last dreamt ${lastDream}`
-                        : 'Dreams tonight'}
-              </span>
-              <button className="btn small-btn brain-dream" onClick={dreamNow} disabled={dreaming || active.length === 0}>
-                {dreaming ? 'Dreaming…' : 'Dream now'}
-              </button>
-            </>
-          }
-          right={
-            <>
-              <span className="brain-kicker">Right brain</span>
-              <span className="brain-count">{active.length}</span>
-              <span className="brain-what">{active.length === 1 ? 'memory' : 'memories'}</span>
-              <span className="brain-sub">{pending.length ? `${pending.length} suggested` : 'What Archer knows'}</span>
-            </>
-          }
-        />
-        {asleep && (
-          <div className="brain-progress" aria-label={`${active.length} of ${min} memories before the first dream`}>
-            <span style={{ width: `${(active.length / min) * 100}%` }} />
-          </div>
-        )}
-
         <div className="brain-half">
           <h3 className="brain-title">Dreams</h3>
           <p className="muted small-text">
@@ -151,6 +107,52 @@ export default function Memory({ onClose, onChange }: { onClose: () => void; onC
             <p className="muted small-text">{asleep ? `No dreams yet. ${min - active.length} more memories to go.` : 'No dreams yet.'}</p>
           )}
           {note && <p className="muted small-text">{note}</p>}
+        </div>
+
+        <div className="brain-center">
+          <Brain
+            items={items}
+            asleep={asleep}
+            dreaming={dreaming}
+            hover={hover}
+            onHover={setHover}
+            onPick={pick}
+            label={`Brain with ${active.length} memories on the right and ${shown.length} dreams on the left`}
+            left={
+              <>
+                <span className="brain-kicker">Left brain</span>
+                <span className="brain-count">{shown.length}</span>
+                <span className="brain-what">{shown.length === 1 ? 'dream' : 'dreams'}</span>
+                <span className="brain-sub">
+                  {dreaming
+                    ? 'Dreaming…'
+                    : asleep
+                      ? `Wakes at ${min} memories`
+                      : fresh
+                        ? `${fresh} waiting for you`
+                        : lastDream
+                          ? `Last dreamt ${lastDream}`
+                          : 'Dreams tonight'}
+                </span>
+                <button className="btn small-btn brain-dream" onClick={dreamNow} disabled={dreaming || active.length === 0}>
+                  {dreaming ? 'Dreaming…' : 'Dream now'}
+                </button>
+              </>
+            }
+            right={
+              <>
+                <span className="brain-kicker">Right brain</span>
+                <span className="brain-count">{active.length}</span>
+                <span className="brain-what">{active.length === 1 ? 'memory' : 'memories'}</span>
+                <span className="brain-sub">{pending.length ? `${pending.length} suggested` : 'What Archer knows'}</span>
+              </>
+            }
+          />
+          {asleep && (
+            <div className="brain-progress" aria-label={`${active.length} of ${min} memories before the first dream`}>
+              <span style={{ width: `${(active.length / min) * 100}%` }} />
+            </div>
+          )}
         </div>
 
         <div className="brain-half">

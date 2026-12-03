@@ -485,7 +485,9 @@
     box-shadow: 0 24px 64px rgb(0 0 0 / 0.55), inset 0 1px 0 rgb(255 255 255 / 0.05);
   }
   .panel.wide { width: min(720px, 100%); }
-  .panel.memory-panel { width: min(1000px, 100%); }
+  /* Memory fills the window: dreams | brain | memories, each list scrolling on its own. */
+  .overlay:has(.memory-panel) { padding-top: 16px; }
+  .panel.memory-panel { width: 100%; height: calc(100vh - 32px); display: flex; flex-direction: column; }
   .panel-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 6px 18px; }
   .panel-head h2 { margin: 0; font-family: var(--display); font-size: 21px; font-weight: 500; letter-spacing: 0; line-height: 1.2; }
   .panel-body { display: grid; gap: 14px; padding: 8px 18px 18px; }
@@ -546,15 +548,16 @@
   .status.ok { color: #86efac; }
   .status.warn { color: var(--warn-text); }
   .status.error { color: #fca5a5; }
-  .brain { grid-template-columns: 1fr 1fr; align-items: start; column-gap: 22px; }
-  .brain-half { display: grid; gap: 12px; min-width: 0; align-content: start; }
+  .brain { flex: 1; min-height: 0; grid-template-columns: minmax(300px, 4fr) minmax(260px, 3fr) minmax(300px, 4fr); column-gap: 28px; }
+  .brain-half { display: grid; gap: 12px; min-width: 0; min-height: 0; align-content: start; overflow-y: auto; padding-right: 4px; }
+  .brain-center { display: grid; gap: 14px; align-content: center; min-height: 0; }
   .brain-title { margin: 0; font-size: 13px; font-weight: 600; }
   .mem-row { transition: border-color 140ms ease-out, background-color 140ms ease-out; }
   .mem-row.linked { border-color: var(--border-bright); background: rgb(255 255 255 / 0.05); }
 
   /* The brain: two hemispheres of neurons with their counts either side. */
-  .brain-viz { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr minmax(170px, 230px) 1fr; align-items: center; gap: 16px; padding: 2px 0 4px; }
-  .brain-stage { position: relative; }
+  .brain-viz { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 18px 28px; }
+  .brain-stage { position: relative; grid-column: 1 / -1; grid-row: 1; width: 100%; max-width: 420px; justify-self: center; }
   .brain-stage svg { display: block; width: 100%; height: auto; overflow: visible; }
   .brain-side { display: grid; gap: 2px; min-width: 0; }
   .brain-side.left { justify-items: end; text-align: right; }
@@ -564,7 +567,7 @@
   .brain-what { font-size: 13px; color: var(--text-secondary); }
   .brain-sub { font-size: 12px; color: var(--text-muted); margin-top: 4px; }
   .brain-dream { margin-top: 10px; }
-  .brain-progress { grid-column: 1 / -1; height: 2px; border-radius: 2px; background: var(--border-hairline); overflow: hidden; margin-top: -6px; }
+  .brain-progress { height: 2px; border-radius: 2px; background: var(--border-hairline); overflow: hidden; }
   .brain-progress span { display: block; height: 100%; background: var(--text-secondary); border-radius: inherit; transition: width 400ms ease-out; }
 
   .lobe { transition: opacity 400ms ease-out; }
@@ -596,11 +599,13 @@
   }
   .brain-tip.L { transform: translate(-85%, calc(-100% - 12px)); }
   .brain-tip.R { transform: translate(-15%, calc(-100% - 12px)); }
-  @media (max-width: 700px) {
+  /* Narrow window: brain on top, then the two lists stacked, one page scroll. */
+  @media (max-width: 1000px) {
+    .panel.memory-panel { height: auto; }
     .brain { grid-template-columns: 1fr; }
-    .brain-viz { grid-template-columns: 1fr 1fr; align-items: start; }
-    .brain-stage { grid-column: 1 / -1; grid-row: 1; max-width: 230px; justify-self: center; width: 100%; }
-    .brain-side.left { justify-items: start; text-align: left; }
+    .brain-center { order: -1; }
+    .brain-half { overflow: visible; padding-right: 0; }
+    .brain-stage { max-width: 300px; }
   }
   .mem-group { display: grid; gap: 6px; }
   .mem-group h3 { margin: 0; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
@@ -771,7 +776,7 @@
   *, *::before, *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; }
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1000px) {
   .changes-panel { display: none; }
 }
 
