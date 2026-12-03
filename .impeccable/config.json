@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "apps/desktop/src/index.css"
+        ],
+        "createdAt": "2026-12-03T06:48:45.345Z",
+        "reason": "Claude decided: the only side-tab hit is the Markdown blockquote's 2px neutral grey quote line, the standard blockquote convention, not a coloured card accent; already ignored in apps/desktop/.impeccable/config.json under a path the root hook doesn't match"
+      }
+    ]
+  }
+}
