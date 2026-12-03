@@ -17,6 +17,12 @@ export default function VoiceButton({ onTranscript, busy, armed, onArmedHandled 
   const [handsFree, setHandsFree] = useState(false)
   const [state, setState] = useState<'idle' | 'listening' | 'transcribing'>('idle')
   const [error, setError] = useState<string | null>(null)
+  // A voice hint is a toast, not a fixture: it fades after a few seconds so it stops covering the composer.
+  useEffect(() => {
+    if (!error) return
+    const t = setTimeout(() => setError(null), 6000)
+    return () => clearTimeout(t)
+  }, [error])
   const rec = useRef<Recording | null>(null)
   // The latest callback, since a recording can outlive the render that started it.
   const deliver = useRef(onTranscript)

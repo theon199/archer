@@ -44,7 +44,7 @@ export default function Journal({ onClose, onOpen }: { onClose: () => void; onOp
                   <summary>
                     <span className="tool-dot" aria-hidden />
                     <span className="tool-label">{label}</span>
-                    {subject && <span className="tool-subject">{subject}</span>}
+                    {subject && <span className="tool-subject" title={subject}>{subject}</span>}
                     <span className="journal-time">{time.format(e.created_at)}</span>
                   </summary>
                   <div className="tool-body">

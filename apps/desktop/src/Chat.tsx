@@ -41,6 +41,8 @@ type Props = {
   toolGroups: [string, string][]
   /** Shown as a header chip when it skips approvals. */
   permissionMode: api.PermissionMode
+  /** Opens Settings where folders are approved. */
+  onAddFolder: () => void
 }
 
 /** Groups coding mode always has; others can be added back per chat. */
@@ -100,6 +102,9 @@ type Prompt =
 /** First arrows to loose on an empty chat; a click puts one in the composer to edit or send. */
 const STARTERS = ['Set up my study session', 'What is on my calendar this week?', 'Search the web and brief me on today\'s news']
 
+/** Sentinel option in the working folder menu; folders must be approved in Settings first. */
+const ADD_FOLDER = '\u0000add-folder'
+
 function removeRef(draft: string, ref: string) {
   return draft
     .split(/(\s+)/)
@@ -125,6 +130,7 @@ export default function Chat(props: Props) {
   const scroller = useRef<HTMLDivElement>(null)
   const stickToBottom = useRef(true)
   const input = useRef<HTMLTextAreaElement>(null)
+  const toolsMenu = useRef<HTMLDetailsElement>(null)
   const pendingIds = useRef(0)
   const [folder, setFolder] = useState(initialFolder)
   const [contextFiles, setContextFiles] = useState<string[]>([])
@@ -302,6 +308,9 @@ export default function Chat(props: Props) {
       cancelAnimationFrame(frame)
       setMessages((m) => m.filter((x) => !isPending(x)))
       setError(String(e))
+      // regenerate() hid the old reply up front; a turn refused before it ran (say, coding mode with no folder)
+      // leaves it saved, so show what the store really holds instead of an empty answer.
+      if (regenerate) api.getMessages(id).then(setMessages, () => {})
     } finally {
       setRequestId(null)
       setPrompts([])
@@ -535,6 +544,7 @@ export default function Chat(props: Props) {
   })
 
   const changedTurns = coding ? [...turns].reverse() : []
+  useDismiss(toolsMenu)
 
   return (
     <section className={coding ? 'chat coding' : 'chat'}>
@@ -554,7 +564,7 @@ export default function Chat(props: Props) {
         <select
           className="folder-select"
           value={folder ?? ''}
-          onChange={(e) => void changeFolder(e.target.value || null)}
+          onChange={(e) => (e.target.value === ADD_FOLDER ? props.onAddFolder() : void changeFolder(e.target.value || null))}
           disabled={busy}
           aria-label="Working folder"
           title={folder ?? 'No working folder'}
@@ -565,6 +575,7 @@ export default function Chat(props: Props) {
               {f}
             </option>
           ))}
+          <option value={ADD_FOLDER}>Add a folder in Settings…</option>
         </select>
         {props.permissionMode !== 'ask' && (
           <span
@@ -607,7 +618,7 @@ export default function Chat(props: Props) {
           </span>
         )}
         {coding && (
-          <details className="extra-tools">
+          <details className="extra-tools" ref={toolsMenu}>
             <summary className="chip">Tools{extraGroups.length > 0 ? ` +${extraGroups.length}` : ''}</summary>
             <div className="extra-tools-menu">
               <p className="muted small-text">Read, write, patch, search, terminal and git are always on. Add more for this chat:</p>
@@ -790,6 +801,7 @@ export default function Chat(props: Props) {
                   </button>
                 </li>
               ))}
+              {!folder && <li className="completions-hint muted small-text">Pick a working folder above to attach its files.</li>}
             </ul>
           )}
           {refs.length > 0 && (
@@ -1125,6 +1137,23 @@ function prettyJson(text: string) {
   } catch {
     return text
   }
+}
+
+/** Closes an open <details> popover on a click outside it or on Escape, like a menu. */
+function useDismiss(ref: RefObject<HTMLDetailsElement | null>) {
+  useEffect(() => {
+    const close = (e: Event) => {
+      const el = ref.current
+      if (!el?.open) return
+      if (e instanceof KeyboardEvent ? e.key === 'Escape' : !el.contains(e.target as Node)) el.open = false
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', close)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', close)
+    }
+  }, [ref])
 }
 
 /** `@` path autocomplete for the composer. */

@@ -151,7 +151,7 @@ export default function Sidebar(props: {
             <WorkspaceButton label="Export chats" onClick={() => props.onPanel('export')}>
               <Download {...ICON} />
             </WorkspaceButton>
-            <WorkspaceButton label="Terminal (⌘`)" onClick={props.onTerminal} pressed={props.terminalOpen}>
+            <WorkspaceButton label="Terminal (⌃`)" onClick={props.onTerminal} pressed={props.terminalOpen}>
               <SquareTerminal {...ICON} />
             </WorkspaceButton>
           </div>

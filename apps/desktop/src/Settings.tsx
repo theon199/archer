@@ -91,6 +91,8 @@ type TestState =
   | { kind: 'error'; message: string }
 
 type Props = {
+  /** The tab to open on. */
+  tab?: SettingsTab
   initial: SettingsView
   /** Appearance: applied and saved as soon as it changes, apart from Save. */
   prefs: Prefs
@@ -99,14 +101,14 @@ type Props = {
   onClose: () => void
 }
 
-type Tab = 'connection' | 'appearance' | 'profile' | 'tools' | 'search' | 'vision' | 'voice' | 'advanced'
+export type SettingsTab = 'connection' | 'appearance' | 'profile' | 'tools' | 'search' | 'vision' | 'voice' | 'advanced'
 const PERMISSION_MODES: [api.PermissionMode, string, string, LucideIcon][] = [
   ['ask', 'Ask every time', 'Every file change, command and script waits for your click.', Hand],
   ['auto_edits', 'Auto-approve file edits', 'Creating, editing, moving, copying and trashing files in writable folders just happens. Commands still ask.', ShieldCheck],
   ['full', 'Full access', 'File changes, commands and scripts all run without asking. Use when you trust the model with this Mac.', ShieldAlert],
 ]
 
-const TABS: [Tab, string, LucideIcon][] = [
+const TABS: [SettingsTab, string, LucideIcon][] = [
   ['connection', 'Connection', Plug],
   ['appearance', 'Appearance', Palette],
   ['profile', 'Profile', Bot],
@@ -121,8 +123,8 @@ const MCP_EXAMPLE = `{
   "time": { "command": "uvx", "args": ["mcp-server-time"] }
 }`
 
-export default function Settings({ initial, prefs, onPrefs, onSaved, onClose }: Props) {
-  const [tab, setTab] = useState<Tab>('connection')
+export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSaved, onClose }: Props) {
+  const [tab, setTab] = useState<SettingsTab>(firstTab ?? 'connection')
   const [baseUrl, setBaseUrl] = useState(initial.base_url)
   const [model, setModel] = useState(initial.model)
   // Keys: null = leave the stored key alone; '' = remove it; text = replace it.
@@ -291,7 +293,8 @@ export default function Settings({ initial, prefs, onPrefs, onSaved, onClose }: 
           <h2>{current[1]}</h2>
           <CloseButton label="Settings" onClose={onClose} />
         </header>
-        <div className="settings-scroll">
+        {/* Keyed by tab so each tab opens at its top, not at the last tab's scroll position. */}
+        <div className="settings-scroll" key={tab}>
           {tab === 'connection' && (
             <section className="fields">
               <label className="field">

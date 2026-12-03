@@ -181,7 +181,7 @@ function SpecPreview({ spec }: { spec: string }) {
     return () => clearTimeout(t)
   }, [spec])
   if (!state) return null
-  if ('error' in state) return <p className="status error flush small-text">{state.error}</p>
+  if ('error' in state) return <p className="status error flush small-text">Archer can't read that schedule yet ({state.error}). Try a phrase below.</p>
   return <small>Next: {state.next.map(when).join(', ')}</small>
 }
 

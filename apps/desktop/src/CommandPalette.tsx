@@ -1,4 +1,4 @@
-import { Command } from 'cmdk'
+import { Command, defaultFilter } from 'cmdk'
 import {
   ArrowLeft, BookText, BowArrow, Brain, Box, CalendarClock, Check, CornerDownLeft, Download, MessageSquare, PanelLeft, Search, Settings, SquarePen,
   SquareTerminal,
@@ -13,6 +13,11 @@ import type { PanelName } from './Sidebar.tsx'
 const ICON = { size: 15, strokeWidth: 1.5 }
 
 /** ⌘K: instant actions, model switching and jumping to a chat. */
+/** Exact substring hits (a chat title containing "gta") rank above fuzzy letter matches, which still show below them. */
+function rank(value: string, search: string, keywords?: string[]) {
+  return value.toLowerCase().includes(search.toLowerCase()) ? 1 : defaultFilter(value, search, keywords) * 0.5
+}
+
 export default function CommandPalette(props: {
   onClose: () => void
   onNewChat: () => void
@@ -46,12 +51,22 @@ export default function CommandPalette(props: {
     f()
   }
 
+  const chatGroup = props.conversations.length > 0 && (
+    <Command.Group heading="Chats">
+      {/* ponytail: first 50 by recency; the sidebar search covers message text. */}
+      {props.conversations.slice(0, 50).map((c) => (
+        <Item key={c.id} value={`chat-${c.id} ${c.title}`} icon={<MessageSquare {...ICON} />} label={c.title} onSelect={run(() => props.onOpenChat(c.id))} />
+      ))}
+    </Command.Group>
+  )
+
   return (
     <div className="palette-overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <motion.div className="palette" initial={{ opacity: 0, y: -6, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={spring}>
         <Command
           label="Command palette"
           loop
+          filter={rank}
           onKeyDown={(e) => {
             if (page === 'models' && e.key === 'Backspace' && !search) {
               e.preventDefault()
@@ -72,6 +87,8 @@ export default function CommandPalette(props: {
             <Command.Empty>{page === 'models' && models === null ? 'Loading models…' : modelError && page === 'models' ? modelError : 'Nothing matches.'}</Command.Empty>
             {page === 'root' ? (
               <>
+                {/* While searching, chats come first: cmdk scores items but keeps groups in source order. */}
+                {search && chatGroup}
                 <Command.Group heading="Actions">
                   <Item icon={<SquarePen {...ICON} />} label="New chat" kbd="⌘N" onSelect={run(props.onNewChat)} />
                   <Item icon={<Settings {...ICON} />} label="Open settings" kbd="⌘," onSelect={run(() => props.onPanel('settings'))} />
@@ -85,7 +102,7 @@ export default function CommandPalette(props: {
                       setPage('models')
                     }}
                   />
-                  <Item icon={<SquareTerminal {...ICON} />} label="Toggle terminal" kbd="⌘`" onSelect={run(props.onToggleTerminal)} />
+                  <Item icon={<SquareTerminal {...ICON} />} label="Toggle terminal" kbd="⌃`" onSelect={run(props.onToggleTerminal)} />
                 </Command.Group>
                 <Command.Group heading="Workspace">
                   <Item icon={<Brain {...ICON} />} label="Memory" onSelect={run(() => props.onPanel('memory'))} />
@@ -94,14 +111,7 @@ export default function CommandPalette(props: {
                   <Item icon={<BowArrow {...ICON} />} label="Quiver" value="Quiver skills" meta="skills" onSelect={run(() => props.onPanel('skills'))} />
                   <Item icon={<Download {...ICON} />} label="Export chats" onSelect={run(() => props.onPanel('export'))} />
                 </Command.Group>
-                {props.conversations.length > 0 && (
-                  <Command.Group heading="Chats">
-                    {/* ponytail: first 50 by recency; the sidebar search covers message text. */}
-                    {props.conversations.slice(0, 50).map((c) => (
-                      <Item key={c.id} value={`chat-${c.id} ${c.title}`} icon={<MessageSquare {...ICON} />} label={c.title} onSelect={run(() => props.onOpenChat(c.id))} />
-                    ))}
-                  </Command.Group>
-                )}
+                {!search && chatGroup}
               </>
             ) : (
               <Command.Group heading="Models">

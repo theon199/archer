@@ -14,7 +14,7 @@ import Panel from './Panel.tsx'
 import { loadPrefs, savePrefs, type Prefs } from './prefs.ts'
 import PreviewPane from './PreviewPane.tsx'
 import Schedules from './Schedules.tsx'
-import Settings, { type SettingsView } from './Settings.tsx'
+import Settings, { type SettingsTab, type SettingsView } from './Settings.tsx'
 import Sidebar, { SidebarToggle, type Connection, type PanelName } from './Sidebar.tsx'
 import Skills from './Skills.tsx'
 import TerminalPane from './TerminalPane.tsx'
@@ -29,6 +29,8 @@ export default function App() {
   const [view, setView] = useState<{ key: number; id: number | null; folder: string | null }>({ key: 0, id: null, folder: null })
   const [activeId, setActiveId] = useState<number | null>(null)
   const [panel, setPanel] = useState<PanelName | null>(null)
+  // Which Settings tab opens first; the folder menu jumps straight to Tools.
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>('connection')
   const [palette, setPalette] = useState<null | 'root' | 'models'>(null)
   const [prefs, setPrefsState] = useState<Prefs>(loadPrefs)
   const [sidebarOpen, setSidebarOpen] = useState(prefs.sidebarOpen)
@@ -137,6 +139,7 @@ export default function App() {
         e.preventDefault()
         setPanel('settings')
       } else if (k === '`') {
+        // macOS keeps ⌘` for switching windows, so this one only arrives as ⌃` there (shown as ⌃` in the UI).
         e.preventDefault()
         setTerminalOpen((t) => !t)
       }
@@ -164,7 +167,10 @@ export default function App() {
     }
   }
 
-  const closePanel = useCallback(() => setPanel(null), [])
+  const closePanel = useCallback(() => {
+    setPanel(null)
+    setSettingsTab('connection')
+  }, [])
   const closePalette = useCallback(() => setPalette(null), [])
   const folders = settings ? [...new Set([...settings.approved_folders, ...settings.writable_folders])] : []
 
@@ -224,6 +230,10 @@ export default function App() {
             onActivity={refresh}
             wakeCount={wakeCount}
             onCodingChange={onCodingChange}
+            onAddFolder={() => {
+              setSettingsTab('tools')
+              setPanel('settings')
+            }}
             toolGroups={settings.tool_groups.filter(([id]) => settings.enabled_tools.includes(id))}
             permissionMode={settings.permission_mode}
           />
@@ -257,6 +267,7 @@ export default function App() {
 
       {panel === 'settings' && settings && (
         <Settings
+          tab={settingsTab}
           initial={settings}
           prefs={prefs}
           onPrefs={(p) => {
@@ -284,7 +295,7 @@ export default function App() {
         />
       )}
       {panel === 'skills' && <Skills onClose={closePanel} onChange={loadSkills} />}
-      {panel === 'export' && <ExportPanel activeId={activeId} onClose={closePanel} />}
+      {panel === 'export' && <ExportPanel activeId={activeId} title={conversations.find((c) => c.id === activeId)?.title ?? null} onClose={closePanel} />}
       {panel === 'journal' && (
         <Journal
           onClose={closePanel}
@@ -298,14 +309,17 @@ export default function App() {
   )
 }
 
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)
+
 /** Export the open chat, or every chat, as Markdown or JSONL. */
-function ExportPanel({ activeId, onClose }: { activeId: number | null; onClose: () => void }) {
+function ExportPanel({ activeId, title, onClose }: { activeId: number | null; title: string | null; onClose: () => void }) {
   const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null)
   async function run(all: boolean, format: 'markdown' | 'jsonl') {
     setStatus(null)
     const ext = format === 'markdown' ? 'md' : 'jsonl'
     const path = await saveDialog({
-      defaultPath: `${all ? 'archer-chats' : `archer-chat-${activeId}`}.${ext}`,
+      // The chat's own title makes a findable file name; the id is only a fallback.
+      defaultPath: `${all ? 'archer-chats' : slug(title ?? '') || `archer-chat-${activeId}`}.${ext}`,
       filters: [{ name: format === 'markdown' ? 'Markdown' : 'JSON Lines', extensions: [ext] }],
     })
     if (!path) return
