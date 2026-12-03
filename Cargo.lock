@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "archer-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "archer-desktop"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "archer-core",
  "base64 0.22.1",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "archer-setup"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "archer-core",
  "dirs",
