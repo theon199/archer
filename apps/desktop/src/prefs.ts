@@ -1,9 +1,9 @@
 /** Appearance preferences: UI-only, so they live in this webview's storage, not the settings file. */
-export type Prefs = { sidebarOpen: boolean; fontSize: number }
+export type Prefs = { sidebarOpen: boolean; fontSize: number; tokenRate: boolean }
 
 const KEY = 'archer.appearance'
 export const FONT_SIZES = [13.5, 14.5, 15.5, 16.5]
-const DEFAULTS: Prefs = { sidebarOpen: true, fontSize: 14.5 }
+const DEFAULTS: Prefs = { sidebarOpen: true, fontSize: 14.5, tokenRate: true }
 
 export function loadPrefs(): Prefs {
   try {

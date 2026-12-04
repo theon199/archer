@@ -1,4 +1,4 @@
-import { ArrowUp, Box, Camera, Check, ChevronRight, CircleSlash, Copy, GitBranch, Info, Loader2, RotateCcw, ShieldAlert, ShieldCheck, Square, X } from 'lucide-react'
+import { ArrowUp, Box, Camera, Check, ChevronDown, ChevronRight, CircleSlash, Code, Copy, Folder, GitBranch, Info, Loader2, MessageSquare, RotateCcw, ShieldAlert, ShieldCheck, Square, UserRound, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import * as api from './api.ts'
 import Markdown from './Markdown.tsx'
@@ -43,6 +43,12 @@ type Props = {
   permissionMode: api.PermissionMode
   /** Opens Settings where folders are approved. */
   onAddFolder: () => void
+  /** Show the live tokens-per-second reading. */
+  tokenRate: boolean
+  /** This chat is on screen; others stay mounted only while a turn runs. */
+  active: boolean
+  /** A turn started or ended, so the app keeps this chat mounted while it runs. */
+  onBusyChange: (busy: boolean) => void
 }
 
 /** Groups coding mode always has; others can be added back per chat. */
@@ -153,13 +159,17 @@ export default function Chat(props: Props) {
   const [armed, setArmed] = useState(false)
   // The message being answered came from the mic, so the reply is spoken.
   const voiceTurn = useRef(false)
-  const { onCodingChange, wakeCount } = props
+  const { onCodingChange, wakeCount, active, onBusyChange } = props
+  const activeRef = useRef(active)
+  activeRef.current = active
   useEffect(() => {
-    onCodingChange(coding)
-  }, [coding, onCodingChange])
+    if (active) onCodingChange(coding)
+  }, [coding, active, onCodingChange])
   useEffect(() => {
-    if (wakeCount > 0) setArmed(true)
+    if (wakeCount > 0 && activeRef.current) setArmed(true)
   }, [wakeCount])
+  // Tokens per second of the current (or last) turn; null until one streams.
+  const [rate, setRate] = useState<number | null>(null)
   useEffect(() => {
     if (!coding) return setCodingInfo(null)
     api.codingStatus(folder).then(setCodingInfo, () => setCodingInfo(null))
@@ -173,7 +183,9 @@ export default function Chat(props: Props) {
     api.gitSummary(folder).then(setGit, () => setGit(null))
   }, [folder])
 
-  useEffect(() => onFolderChange(folder), [folder, onFolderChange])
+  useEffect(() => {
+    if (active) onFolderChange(folder)
+  }, [folder, active, onFolderChange])
   useEffect(() => {
     loadGit()
     window.addEventListener('focus', loadGit)
@@ -277,6 +289,13 @@ export default function Chat(props: Props) {
     let queue: api.AgentEvent[] = []
     let frame = 0
     const nextId = () => --pendingIds.current
+    // ponytail: one streamed delta ~ one token on OpenAI-style servers; switch to the API's usage
+    // counts if a server batches deltas. Only gaps between deltas count, so tool runs don't drag it down.
+    let prevAt = 0
+    let gaps = 0
+    let ms = 0
+    let shown = 0
+    setRate(null)
     const flush = () => {
       frame = 0
       const batch = queue
@@ -290,10 +309,23 @@ export default function Chat(props: Props) {
         if (e.type === 'question') return setPrompts((p) => [...p, { id: e.id, type: 'question', question: e.question }])
         if (e.type === 'todo') return setTodos(e.items)
         if (e.type === 'notice') return setNotice(e.text)
+        if (e.type === 'content' || e.type === 'reasoning') {
+          const now = performance.now()
+          if (prevAt) {
+            gaps++
+            ms += now - prevAt
+          }
+          prevAt = now
+          if (ms > 0 && now - shown > 250) {
+            shown = now
+            setRate((gaps * 1000) / ms)
+          }
+        } else prevAt = 0 // a tool round: the next delta starts a new run
         queue.push(e)
         frame ||= requestAnimationFrame(flush)
       })
       cancelAnimationFrame(frame)
+      if (ms > 0) setRate((gaps * 1000) / ms)
       // Swap the live copies for what was actually saved.
       setMessages((m) => [...m.filter((x) => !isPending(x)), ...result.messages])
       if (result.error) setError(result.error)
@@ -509,6 +541,7 @@ export default function Chat(props: Props) {
   }
 
   const busy = requestId !== null || selfRunning
+  useEffect(() => onBusyChange(busy), [busy, onBusyChange])
   const last = messages.at(-1)
   const streamingText = last && isPending(last) && last.role === 'assistant' && (last.content || last.reasoning)
   const canRegenerate = !busy && conversationId !== null && last !== undefined && kind !== 'subagent'
@@ -547,62 +580,9 @@ export default function Chat(props: Props) {
   useDismiss(toolsMenu)
 
   return (
-    <section className={coding ? 'chat coding' : 'chat'}>
+    <section className={coding ? 'chat coding' : 'chat'} hidden={!active}>
       <header className="chat-head" data-tauri-drag-region>
-        {kind === 'chat' && (
-          <button
-            type="button"
-            className={`btn small-btn mode-btn ${coding ? 'on' : 'ghost'}`}
-            aria-pressed={coding}
-            disabled={busy}
-            onClick={() => void changeMode(coding ? 'chat' : 'coding')}
-            title="Coding mode: a focused coding agent with direct edits in the project folder and a tight toolset"
-          >
-            {coding ? 'Coding mode' : 'Chat'}
-          </button>
-        )}
-        <select
-          className="folder-select"
-          value={folder ?? ''}
-          onChange={(e) => (e.target.value === ADD_FOLDER ? props.onAddFolder() : void changeFolder(e.target.value || null))}
-          disabled={busy}
-          aria-label="Working folder"
-          title={folder ?? 'No working folder'}
-        >
-          <option value="">No working folder</option>
-          {folderChoices.map((f) => (
-            <option key={f} value={f}>
-              {f}
-            </option>
-          ))}
-          <option value={ADD_FOLDER}>Add a folder in Settings…</option>
-        </select>
-        {props.permissionMode !== 'ask' && (
-          <span
-            className={`chip mode-chip ${props.permissionMode}`}
-            title={props.permissionMode === 'full' ? 'File changes, commands and scripts run without asking. Change it in Settings > Permissions.' : 'File changes in writable folders apply without asking. Change it in Settings > Permissions.'}
-          >
-            {props.permissionMode === 'full' ? <ShieldAlert size={12} strokeWidth={1.5} aria-hidden /> : <ShieldCheck size={12} strokeWidth={1.5} aria-hidden />}
-            {props.permissionMode === 'full' ? 'Full access' : 'Auto-approve edits'}
-          </span>
-        )}
         {kind !== 'chat' && <span className="chip kind-chip">{kind === 'subagent' ? 'Subagent' : 'Scheduled'}</span>}
-        {props.personas.length > 0 && (
-          <select
-            className="folder-select persona-select"
-            value={persona ?? ''}
-            onChange={(e) => void changePersona(e.target.value || null).catch((err) => setError(String(err)))}
-            disabled={busy}
-            aria-label="Persona"
-          >
-            <option value="">{props.defaultPersona ? `Default (${props.defaultPersona})` : 'No persona'}</option>
-            {props.personas.map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
-        )}
         {git && (
           <span className="git-chip" title={`${git.dirty} changed file${git.dirty === 1 ? '' : 's'}${git.ahead || git.behind ? `, ${git.ahead} ahead, ${git.behind} behind` : ''}`}>
             <GitBranch size={12} strokeWidth={1.5} aria-hidden /> {git.branch ?? 'detached'}
@@ -650,7 +630,7 @@ export default function Chat(props: Props) {
         )}
       </header>
       {coding && !folder && (
-        <div className="coding-note small-text">Pick the project folder above. It must be a writable folder in Settings for edits to apply.</div>
+        <div className="coding-note small-text">Pick the project folder below the message box. It must be a writable folder in Settings for edits to apply.</div>
       )}
       {coding && folder && codingInfo && !codingInfo.writable && (
         <div className="coding-note small-text">This folder is not writable, so edits will be refused. Add it to Writable folders in Settings.</div>
@@ -801,7 +781,7 @@ export default function Chat(props: Props) {
                   </button>
                 </li>
               ))}
-              {!folder && <li className="completions-hint muted small-text">Pick a working folder above to attach its files.</li>}
+              {!folder && <li className="completions-hint muted small-text">Pick a working folder below to attach its files.</li>}
             </ul>
           )}
           {refs.length > 0 && (
@@ -852,6 +832,11 @@ export default function Chat(props: Props) {
             <Box size={12} strokeWidth={1.5} aria-hidden />
             <span>{model || 'No model'}</span>
           </button>
+          {props.tokenRate && rate !== null && (
+            <span className="tok-rate" title="Tokens per second for this reply, estimated from the stream">
+              {rate.toFixed(rate < 10 ? 1 : 0)} tok/s
+            </span>
+          )}
           <span className="spacer" />
           <button
             type="button"
@@ -883,6 +868,64 @@ export default function Chat(props: Props) {
           )}
         </div>
       </form>
+      <div className="composer-meta">
+        {kind === 'chat' && (
+          <button
+            type="button"
+            className={`picker ${coding ? 'on' : ''}`}
+            aria-pressed={coding}
+            disabled={busy}
+            onClick={() => void changeMode(coding ? 'chat' : 'coding')}
+            title="Coding mode: a focused coding agent with direct edits in the project folder and a tight toolset"
+          >
+            {coding ? <Code size={13} strokeWidth={1.5} aria-hidden /> : <MessageSquare size={13} strokeWidth={1.5} aria-hidden />}
+            {coding ? 'Coding' : 'Chat'}
+          </button>
+        )}
+        <Picker icon={<Folder size={13} strokeWidth={1.5} aria-hidden />} label={folder ? folder.split(/[\\/]/).filter(Boolean).pop()! : 'No folder'} title={folder ?? 'No working folder'}>
+          <select
+            value={folder ?? ''}
+            onChange={(e) => (e.target.value === ADD_FOLDER ? props.onAddFolder() : void changeFolder(e.target.value || null))}
+            disabled={busy}
+            aria-label="Working folder"
+          >
+            <option value="">No working folder</option>
+            {folderChoices.map((f) => (
+              <option key={f} value={f}>
+                {f}
+              </option>
+            ))}
+            <option value={ADD_FOLDER}>Add a folder in Settings…</option>
+          </select>
+        </Picker>
+        {props.personas.length > 0 && (
+          <Picker icon={<UserRound size={13} strokeWidth={1.5} aria-hidden />} label={persona ?? (props.defaultPersona || 'No persona')}>
+            <select
+              value={persona ?? ''}
+              onChange={(e) => void changePersona(e.target.value || null).catch((err) => setError(String(err)))}
+              disabled={busy}
+              aria-label="Persona"
+            >
+              <option value="">{props.defaultPersona ? `Default (${props.defaultPersona})` : 'No persona'}</option>
+              {props.personas.map((p) => (
+                <option key={p} value={p}>
+                  {p}
+                </option>
+              ))}
+            </select>
+          </Picker>
+        )}
+        <span className="spacer" />
+        {props.permissionMode !== 'ask' && (
+          <span
+            className={`picker static mode-chip ${props.permissionMode}`}
+            title={props.permissionMode === 'full' ? 'File changes, commands and scripts run without asking. Change it in Settings > Permissions.' : 'File changes in writable folders apply without asking. Change it in Settings > Permissions.'}
+          >
+            {props.permissionMode === 'full' ? <ShieldAlert size={13} strokeWidth={1.5} aria-hidden /> : <ShieldCheck size={13} strokeWidth={1.5} aria-hidden />}
+            {props.permissionMode === 'full' ? 'Full access' : 'Auto-approve edits'}
+          </span>
+        )}
+      </div>
       </div>
       </div>
       {coding && (
@@ -906,6 +949,18 @@ export default function Chat(props: Props) {
         </Panel>
       )}
     </section>
+  )
+}
+
+/** A quiet label over a native <select>: the menu and keyboard stay native, the closed state shows a short name. */
+function Picker({ icon, label, title, children }: { icon: ReactNode; label: string; title?: string; children: ReactNode }) {
+  return (
+    <label className="picker" title={title}>
+      {icon}
+      <span className="picker-label">{label}</span>
+      <ChevronDown size={12} strokeWidth={1.5} aria-hidden />
+      {children}
+    </label>
   )
 }
 

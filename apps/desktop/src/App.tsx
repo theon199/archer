@@ -4,7 +4,7 @@ import { save as saveDialog } from '@tauri-apps/plugin-dialog'
 import { relaunch } from '@tauri-apps/plugin-process'
 import { check, type Update } from '@tauri-apps/plugin-updater'
 import { AnimatePresence } from 'motion/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import * as api from './api.ts'
 import Chat from './Chat.tsx'
 import CommandPalette from './CommandPalette.tsx'
@@ -23,10 +23,12 @@ import { useWakeWord } from './voice.ts'
 export default function App() {
   const [settings, setSettings] = useState<SettingsView | null>(null)
   const [conversations, setConversations] = useState<api.Conversation[]>([])
-  // `key` remounts Chat only when the user switches; a chat that creates its
-  // own conversation keeps streaming while `activeId` updates for the sidebar.
+  // One mounted Chat per view. Switching away unmounts a chat unless its turn is still running:
+  // then it stays mounted but hidden, keeps streaming and shows its approvals when you come back.
+  // `id` is what the chat opened with (null for a new one), `cid` the conversation it has now.
   // `folder` is the working folder for a new chat (`/clear` keeps the current one).
-  const [view, setView] = useState<{ key: number; id: number | null; folder: string | null }>({ key: 0, id: null, folder: null })
+  const [tabs, setTabs] = useState<{ active: number; views: View[] }>({ active: 0, views: [{ key: 0, id: null, cid: null, folder: null, busy: false }] })
+  const nextKey = useRef(1)
   const [activeId, setActiveId] = useState<number | null>(null)
   const [panel, setPanel] = useState<PanelName | null>(null)
   // Which Settings tab opens first; the folder menu jumps straight to Tools.
@@ -118,9 +120,34 @@ export default function App() {
   }, [refresh])
 
   const open = useCallback((id: number | null, folder: string | null = null) => {
-    setView((v) => ({ key: v.key + 1, id, folder }))
+    setTabs((t) => {
+      const running = t.views.filter((v) => v.busy)
+      const existing = id === null ? undefined : running.find((v) => v.cid === id)
+      if (existing) return { active: existing.key, views: running }
+      const key = nextKey.current++
+      return { active: key, views: [...running, { key, id, cid: id, folder, busy: false }] }
+    })
     setActiveId(id)
   }, [])
+
+  // Stable per view, so a streaming chat's effect doesn't re-fire every frame.
+  const busyHandlers = useRef(new Map<number, (busy: boolean) => void>())
+  const onBusy = (key: number) => {
+    let f = busyHandlers.current.get(key)
+    if (!f) {
+      f = (busy: boolean) =>
+        setTabs((t) => {
+          const v = t.views.find((x) => x.key === key)
+          if (!v || v.busy === busy) return t
+          // A background chat that finished is dropped; reopening it loads what it saved.
+          if (!busy && key !== t.active) return { ...t, views: t.views.filter((x) => x.key !== key) }
+          return { ...t, views: t.views.map((x) => (x.key === key ? { ...x, busy } : x)) }
+        })
+      busyHandlers.current.set(key, f)
+    }
+    return f
+  }
+  const runningIds = tabs.views.filter((v) => v.busy && v.cid !== null && v.key !== tabs.active).map((v) => v.cid!)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -151,6 +178,7 @@ export default function App() {
   async function remove(id: number) {
     try {
       await api.deleteConversation(id)
+      setTabs((t) => ({ ...t, views: t.views.filter((v) => v.cid !== id) }))
       if (id === activeId) open(null)
       refresh()
     } catch (e) {
@@ -181,6 +209,7 @@ export default function App() {
         onToggle={toggleSidebar}
         conversations={conversations}
         activeId={activeId}
+        runningIds={runningIds}
         onOpen={(id) => open(id)}
         onDelete={(id) => void remove(id)}
         onNewChat={() => open(null)}
@@ -204,40 +233,45 @@ export default function App() {
         )}
         {error && <p className="status error banner">{error}</p>}
         <UpdateBanner />
-        {settings && (
-          <Chat
-            key={view.key}
-            initialId={view.id}
-            initialFolder={view.id === null ? view.folder : (conversations.find((c) => c.id === view.id)?.working_folder ?? null)}
-            folders={folders}
-            model={settings.model}
-            acceptsImages={settings.vision || settings.vision_base_url !== ''}
-            onFolderChange={setChatFolder}
-            onNewChat={(folder) => open(null, folder)}
-            onModelChange={(model) => setSettings((s) => (s ? { ...s, model } : s))}
-            onModelClick={() => setPalette('models')}
-            conversation={view.id === null ? null : (conversations.find((c) => c.id === view.id) ?? null)}
-            personas={settings.personas.map((p) => p.name)}
-            defaultPersona={settings.default_persona}
-            onOpenChat={(id) => {
-              refresh()
-              open(id)
-            }}
-            onCreated={(c) => {
-              setActiveId(c.id)
-              setConversations((cs) => [c, ...cs])
-            }}
-            onActivity={refresh}
-            wakeCount={wakeCount}
-            onCodingChange={onCodingChange}
-            onAddFolder={() => {
-              setSettingsTab('tools')
-              setPanel('settings')
-            }}
-            toolGroups={settings.tool_groups.filter(([id]) => settings.enabled_tools.includes(id))}
-            permissionMode={settings.permission_mode}
-          />
-        )}
+        {settings &&
+          tabs.views.map((v) => (
+            <Chat
+              key={v.key}
+              active={v.key === tabs.active}
+              onBusyChange={onBusy(v.key)}
+              tokenRate={prefs.tokenRate}
+              initialId={v.id}
+              initialFolder={v.id === null ? v.folder : (conversations.find((c) => c.id === v.id)?.working_folder ?? null)}
+              folders={folders}
+              model={settings.model}
+              acceptsImages={settings.vision || settings.vision_base_url !== ''}
+              onFolderChange={setChatFolder}
+              onNewChat={(folder) => open(null, folder)}
+              onModelChange={(model) => setSettings((s) => (s ? { ...s, model } : s))}
+              onModelClick={() => setPalette('models')}
+              conversation={v.id === null ? null : (conversations.find((c) => c.id === v.id) ?? null)}
+              personas={settings.personas.map((p) => p.name)}
+              defaultPersona={settings.default_persona}
+              onOpenChat={(id) => {
+                refresh()
+                open(id)
+              }}
+              onCreated={(c) => {
+                setTabs((t) => ({ ...t, views: t.views.map((x) => (x.key === v.key ? { ...x, cid: c.id } : x)) }))
+                if (v.key === tabs.active) setActiveId(c.id)
+                setConversations((cs) => [c, ...cs])
+              }}
+              onActivity={refresh}
+              wakeCount={wakeCount}
+              onCodingChange={onCodingChange}
+              onAddFolder={() => {
+                setSettingsTab('tools')
+                setPanel('settings')
+              }}
+              toolGroups={settings.tool_groups.filter(([id]) => settings.enabled_tools.includes(id))}
+              permissionMode={settings.permission_mode}
+            />
+          ))}
         {/* Stays mounted once opened, so collapsing keeps hidden tabs and scrollback. */}
         {terminalUsed && (
           <div className="terminal-wrap" hidden={!terminalOpen}>
@@ -308,6 +342,8 @@ export default function App() {
     </div>
   )
 }
+
+type View = { key: number; id: number | null; cid: number | null; folder: string | null; busy: boolean }
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60)
 

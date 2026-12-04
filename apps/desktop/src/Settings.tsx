@@ -379,6 +379,17 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
                 </div>
                 <small>Applies right away. Appearance is saved on this computer, separate from the settings file.</small>
               </div>
+              <div className="field">
+                <span>Tokens per second</span>
+                <div className="seg" role="group" aria-label="Tokens per second">
+                  {([true, false] as const).map((on) => (
+                    <button key={String(on)} type="button" aria-pressed={prefs.tokenRate === on} onClick={() => onPrefs({ ...prefs, tokenRate: on })}>
+                      {on ? 'Show' : 'Hide'}
+                    </button>
+                  ))}
+                </div>
+                <small>A live tok/s reading beside the model while a reply streams.</small>
+              </div>
             </section>
           )}
 

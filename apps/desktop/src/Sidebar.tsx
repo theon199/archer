@@ -49,6 +49,8 @@ export default function Sidebar(props: {
   onToggle: () => void
   conversations: api.Conversation[]
   activeId: number | null
+  /** Chats with a turn still running in the background. */
+  runningIds: number[]
   onOpen: (id: number) => void
   onDelete: (id: number) => void
   onNewChat: () => void
@@ -115,6 +117,7 @@ export default function Sidebar(props: {
                     key={c.id}
                     conversation={c}
                     active={c.id === props.activeId}
+                    running={props.runningIds.includes(c.id)}
                     onOpen={() => props.onOpen(c.id)}
                     onDelete={() => props.onDelete(c.id)}
                   />
@@ -178,7 +181,7 @@ function WorkspaceButton(props: { label: string; onClick: () => void; pressed?: 
   )
 }
 
-function ConversationItem(props: { conversation: api.Conversation; active: boolean; onOpen: () => void; onDelete: () => void }) {
+function ConversationItem(props: { conversation: api.Conversation; active: boolean; running: boolean; onOpen: () => void; onDelete: () => void }) {
   // Two-step delete: the native confirm() dialog is unreliable inside webviews.
   const [confirming, setConfirming] = useState(false)
   useEffect(() => {
@@ -191,6 +194,7 @@ function ConversationItem(props: { conversation: api.Conversation; active: boole
     <div className={`conv ${props.active ? 'active' : ''}`}>
       <button className="conv-title" onClick={props.onOpen} title={props.conversation.title} aria-current={props.active ? 'page' : undefined}>
         {props.conversation.kind !== 'chat' && <span className="conv-kind">{props.conversation.kind === 'subagent' ? 'sub' : 'sched'}</span>}
+        {props.running && <span className="conv-running" role="status" aria-label="Running" title="Still working in the background" />}
         {props.conversation.title}
       </button>
       <button
