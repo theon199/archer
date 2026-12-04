@@ -12,7 +12,7 @@ use archer_core::{context, hooks, skills};
 use archer_core::llm::{ChatClient, Message, Role};
 use archer_core::store::{Conversation, Decision, JournalEntry, Memory, MemoryStatus, SearchHit, Store, StoredMessage};
 use archer_core::tools::files::{canonical_roots, resolve};
-use archer_core::tools::memory::{PromptContext, system_message};
+use archer_core::prompt::{PromptContext, coding_system_message, system_message};
 use archer_core::tools::safety::Host;
 use archer_core::tools::session::TodoItem;
 use archer_core::tools::terminal::ProcessManager;
@@ -259,8 +259,9 @@ pub async fn generate(
 const PERSONA_FILE: &str = "PERSONA.md";
 const SUBAGENT_NOTE: &str = "You are a subagent: another Archer chat gave you the task brief in the first message. Work on it with the \
      tools you have, then end with a complete final answer, because the parent chat only sees your last message.";
-const SCHEDULED_NOTE: &str = "This is a scheduled run and nobody is watching. Tools that need approval are refused unless the owner \
-     pre-approved them for this task, so work with what you can do and end with a short report.";
+const SCHEDULED_NOTE: &str = "This is a scheduled run and nobody is watching, so you can't ask questions. Tools that need approval are \
+     refused unless the owner pre-approved them for this task, so work with what you can do, make sensible choices, and end with a \
+     short report the owner can read later.";
 
 /// One agent turn on a saved conversation, used by chats, subagents and
 /// scheduled runs alike so they share the same tools, approvals and hooks.
@@ -352,7 +353,7 @@ pub(crate) async fn run_turn(
     let persona_name = conversation.persona.clone().unwrap_or_else(|| settings.default_persona.clone());
     let persona = settings.persona(&persona_name).map(|p| p.prompt.clone());
     let skills = skills::index(&skills_dir, &settings.disabled_skills);
-    let (history, first_turn): (Vec<_>, bool) = {
+    let (history, first_turn, tools): (Vec<_>, bool, Registry) = {
         let store = state.store.lock().unwrap();
         if regenerate {
             db(store.truncate_after_last_user(conversation_id))?;
@@ -363,8 +364,11 @@ pub(crate) async fn run_turn(
         tool_config.checkpoint = Some(Arc::new(Checkpoint::new(&state.checkpoints, conversation_id, user_message_id)));
         // Approved memories ride along in the system message; the model never sees pending ones.
         let memories = db(store.active_memories())?;
+        // The system prompt only advises on tools this turn really has.
+        let tools = Registry::new(&tool_config, std::mem::take(&mut extra));
+        let names: Vec<String> = tools.specs().into_iter().map(|s| s.function.name).collect();
         let system = if coding {
-            coding_system_message(folder.as_deref().unwrap_or(std::path::Path::new("")), &context_files, tool_config.sandbox.is_some())
+            coding_system_message(folder.as_deref().unwrap_or(std::path::Path::new("")), &context_files, tool_config.sandbox.is_some(), &names)
         } else { system_message(&PromptContext {
             about_me: &settings.about_me,
             memories: &memories,
@@ -378,6 +382,7 @@ pub(crate) async fn run_turn(
                 "scheduled" => Some(SCHEDULED_NOTE),
                 _ => None,
             },
+            tools: &names,
         }) };
         let first = !saved.iter().any(|m| m.role == Role::Assistant);
         let mut seen = 0;
@@ -392,9 +397,8 @@ pub(crate) async fn run_turn(
             }
             msg
         });
-        (std::iter::once(system).chain(history).collect(), first)
+        (std::iter::once(system).chain(history).collect(), first, tools)
     };
-    let tools = Registry::new(&tool_config, extra);
     let hook_payload = |event: &str| {
         serde_json::json!({
             "event": event,
@@ -429,25 +433,6 @@ pub(crate) async fn run_turn(
         let _ = hooks::run(&settings.hooks, "turn_end", &payload, folder.as_deref()).await;
     }
     Ok(TurnResult { messages, error: outcome.error, stopped: outcome.stopped })
-}
-
-/// Coding mode's small system prompt: the project, its instructions and how commands run.
-fn coding_system_message(project: &std::path::Path, context_files: &[(PathBuf, String)], sandboxed: bool) -> Message {
-    let mut text = format!(
-        "You are Archer in coding mode, a focused coding agent working in {}. Read before you edit, make small exact patches, \
-         run the tests or build after changes, and finish with a short summary of what changed. Edits inside the project apply \
-         immediately and each turn can be rolled back, so do not ask before editing.",
-        project.display()
-    );
-    text.push_str(if sandboxed {
-        "\n\nTerminal commands in the project run in a Docker container that only sees the project folder (mounted at /workspace), so they need no approval."
-    } else {
-        "\n\nTerminal commands run on the owner's machine and each one waits for their approval, so batch related commands."
-    });
-    for (path, content) in context_files {
-        text.push_str(&format!("\n\nProject instructions from {}:\n{}", path.display(), content.trim()));
-    }
-    Message::system(text)
 }
 
 /// What a model that can't see images is told in place of `count` images,

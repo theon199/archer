@@ -10,6 +10,7 @@ pub mod export;
 pub mod hooks;
 pub mod llm;
 pub mod mcp;
+pub mod prompt;
 pub mod schedule;
 pub mod skills;
 pub mod store;

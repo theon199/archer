@@ -456,6 +456,8 @@
   .markdown ul { list-style: disc; } .markdown ol { list-style: decimal; }
   .markdown li::marker { color: var(--text-muted); }
   .markdown li + li { margin-top: 4px; }
+  .markdown .contains-task-list { list-style: none; padding-left: 4px; }
+  .markdown .task-list-item input { margin: 0 8px 0 0; vertical-align: -1px; accent-color: var(--accent); }
   .markdown strong { font-weight: 600; }
   .markdown a { color: var(--text-primary); text-decoration: underline; text-decoration-color: rgb(236 211 117 / 0.4); text-underline-offset: 3px; }
   .markdown a:hover { text-decoration-color: var(--accent); }
