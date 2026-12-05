@@ -306,7 +306,7 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
                   onChange={(e) => setBaseUrl(e.target.value)}
                   placeholder="http://dgx:8080/v1"
                   spellCheck={false}
-                  autoFocus
+                  autoFocus={!MOBILE}
                 />
                 <small>OpenAI-compatible endpoint, including the /v1 prefix.</small>
               </label>

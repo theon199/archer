@@ -4,9 +4,9 @@ import { useEffect, useState } from 'react'
 export const MOBILE = ['ios', 'android'].includes(import.meta.env.TAURI_ENV_PLATFORM ?? '')
 
 /** Must match the `max-width` breakpoint in index.css. */
-const NARROW = '(max-width: 699px)'
+const NARROW = '(max-width: 599px), (max-width: 799px) and (max-height: 599px) and (pointer: coarse)'
 
-/** True while the window is narrow (a phone, the iPhone Duo folded). Layout follows the window, which changes as the Duo folds or the app rotates. */
+/** True while the window wants the drawer layout (a phone held upright, the iPhone Duo folded). Layout follows the window, which changes as the Duo folds or the app rotates. */
 export function useNarrow() {
   const [narrow, setNarrow] = useState(() => matchMedia(NARROW).matches)
   useEffect(() => {
