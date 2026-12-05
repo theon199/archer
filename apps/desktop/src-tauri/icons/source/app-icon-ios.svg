@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Archer app icon, full bleed for iOS (the system rounds the corners). Run build-icons.sh after editing. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="75%">
+      <stop offset="0" stop-color="#151b28"/>
+      <stop offset="0.55" stop-color="#0a0d13"/>
+      <stop offset="1" stop-color="#05070a"/>
+    </radialGradient>
+    <radialGradient id="disc" cx="50%" cy="32%" r="70%">
+      <stop offset="0" stop-color="#141a26"/>
+      <stop offset="1" stop-color="#05070a"/>
+    </radialGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0.55" stop-color="#ecd375" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#ecd375" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="1.1" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- Target rings, as behind the welcome mark. -->
+  <g fill="none" stroke="#ecd375">
+    <circle cx="512" cy="512" r="430" stroke-opacity="0.08" stroke-width="4"/>
+  </g>
+  <circle cx="512" cy="512" r="410" fill="url(#halo)"/>
+  <circle cx="512" cy="512" r="345" fill="url(#disc)" stroke="#ecd375" stroke-opacity="0.42" stroke-width="7"/>
+  <!-- The A.R.C.H.E.R. monogram from ArcherMark in Sidebar.tsx, its 32-unit box scaled to 496px, strokes heavier for icon sizes. -->
+  <g transform="translate(264 264) scale(15.5)" fill="none" stroke="#ecd375" stroke-linecap="round" stroke-linejoin="round" filter="url(#glow)">
+    <path d="M6.5 27.5 C9 20 12 13 16 5.5 C18.5 12 21 19.5 23.5 27.5" stroke-width="2.6"/>
+    <path d="M4 21.5 L28 9.5" stroke-width="2.1"/>
+    <path d="M23.4 9.4 L28 9.5 L25.6 13.4" stroke-width="2.1"/>
+    <path d="M3.3 20 L5.2 20.9 L4.8 22.8 M5.1 19.1 L7 20 L6.6 21.9" stroke-width="1.7"/>
+  </g>
+</svg>
