@@ -885,8 +885,9 @@ html.keyboard .composer-dock { padding-bottom: 10px; }
   .sidebar-toggle-float { top: 3px; }
 
   .chat { --chat-w: 100%; }
-  .thread { padding: 20px 14px 176px; gap: 18px; }
-  .chat.coding .thread { padding: 16px 12px 176px; }
+  /* Room for the composer, whose placeholder wraps to two lines this narrow, plus the persona row under it. */
+  .thread { padding: 20px 14px 212px; gap: 18px; }
+  .chat.coding .thread { padding: 16px 12px 212px; }
   .bubble { max-width: 88%; }
   .ai-bubble { max-width: 100%; padding: 12px 14px; }
   .composer-dock { padding-left: 10px; padding-right: 10px; }
@@ -899,7 +900,8 @@ html.keyboard .composer-dock { padding-bottom: 10px; }
   .overlay { padding: 0; align-items: stretch; }
   .panel, .panel.wide, .panel.settings, .panel.memory-panel {
     width: 100%; min-height: 100%; height: auto; border-radius: 0; border: 0;
-    padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
+    /* All four edges: the Duo's outer screen puts the camera and status bar down the right side. */
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   }
   .panel.settings { height: 100%; grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .settings-rail { flex-direction: row; align-items: center; overflow-x: auto; padding: 8px; border-right: 0; border-bottom: 1px solid var(--border-hairline); }

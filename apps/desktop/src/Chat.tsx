@@ -824,7 +824,7 @@ export default function Chat(props: Props) {
             onKeyDown={onKeyDown}
             placeholder={model ? 'Message Archer (@ to attach, / for commands)' : 'Set a model in Settings first'}
             rows={1}
-            autoFocus
+            autoFocus={!MOBILE} // a phone would pop its keyboard over every chat you open
             aria-label="Message"
           />
         </div>
