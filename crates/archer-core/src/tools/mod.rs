@@ -4,6 +4,7 @@
 
 pub mod browser;
 pub mod code;
+#[cfg(not(target_os = "ios"))]
 pub mod computer;
 pub mod files;
 pub mod git;
@@ -49,6 +50,21 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("voice", "Save speech to audio files with text_to_speech (needs spoken replies set up below)"),
     ("computer", "Control the mouse, keyboard and apps on this computer (you approve each action; off until you turn it on)"),
 ];
+
+/// Groups that need other programs or a desktop, which the iPhone app can't run.
+/// Files needs approved folders, which iOS has no way to pick.
+pub const DESKTOP_ONLY: &[&str] = &["files", "terminal", "browser", "computer"];
+
+/// The groups this build can offer.
+pub fn available_groups() -> Vec<(&'static str, &'static str)> {
+    let ios = cfg!(target_os = "ios");
+    GROUPS
+        .iter()
+        .filter(|(id, _)| !(ios && DESKTOP_ONLY.contains(id)))
+        // iOS can't capture the screen, so vision is images only there.
+        .map(|&(id, label)| (id, if ios && id == "vision" { "Look at images with the vision model" } else { label }))
+        .collect()
+}
 
 /// Groups that start off on a new install: they act outside the app.
 pub const DEFAULT_OFF: &[&str] = &["computer"];
@@ -108,6 +124,7 @@ pub struct ToolConfig {
     /// Enables `x_search` (with the `web` group): xAI key and model.
     pub xai: Option<(String, String)>,
     /// Enables the `computer` group's tools.
+    #[cfg(not(target_os = "ios"))]
     pub computer: Option<Arc<dyn computer::Driver>>,
     /// Chats where desktop control was allowed for the rest of the chat.
     pub computer_allowed: Arc<Mutex<std::collections::HashSet<i64>>>,
@@ -117,7 +134,7 @@ pub struct ToolConfig {
 
 impl ToolConfig {
     pub fn enabled(&self, group: &str) -> bool {
-        self.enabled.iter().any(|g| g == group)
+        !(cfg!(target_os = "ios") && DESKTOP_ONLY.contains(&group)) && self.enabled.iter().any(|g| g == group)
     }
 }
 
@@ -236,7 +253,8 @@ impl Registry {
                     conversation_id: config.conversation_id,
                 }));
             }
-            if let (Some(_), Some(dir)) = (&config.host, &config.captures_dir) {
+            // ponytail: iOS apps can't capture the screen; photos come in through the composer.
+            if let (Some(_), Some(dir), false) = (&config.host, &config.captures_dir, cfg!(target_os = "ios")) {
                 tools.push(Box::new(vision::Screenshot { guard: guard.clone(), captures_dir: dir.clone() }));
             }
         }
@@ -245,6 +263,7 @@ impl Registry {
                 tools.push(Box::new(voice::TextToSpeech { tts: tts.clone(), dir: dir.clone() }));
             }
         }
+        #[cfg(not(target_os = "ios"))]
         if on("computer") {
             if let (Some(driver), Some(dir), Some(_)) = (&config.computer, &config.captures_dir, &config.host) {
                 for kind in computer::KINDS {

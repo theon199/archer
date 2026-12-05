@@ -2,6 +2,7 @@ import { BookText, BowArrow, Brain, CalendarClock, Download, PanelLeft, Search, 
 import { motion } from 'motion/react'
 import { useEffect, useState, type ReactNode } from 'react'
 import * as api from './api.ts'
+import { MOBILE } from './platform.ts'
 import { spring } from './prefs.ts'
 
 export type PanelName = 'settings' | 'memory' | 'journal' | 'schedules' | 'skills' | 'export'
@@ -46,6 +47,8 @@ export function SidebarToggle({ open, onToggle }: { open: boolean; onToggle: () 
 
 export default function Sidebar(props: {
   open: boolean
+  /** Slide over the chat instead of pushing it aside (narrow windows). */
+  drawer?: boolean
   onToggle: () => void
   conversations: api.Conversation[]
   activeId: number | null
@@ -68,9 +71,9 @@ export default function Sidebar(props: {
   const { hits, wake } = props
   return (
     <motion.aside
-      className={`sidebar ${props.open ? '' : 'closed'}`}
+      className={`sidebar ${props.open ? '' : 'closed'} ${props.drawer ? 'drawer' : ''}`}
       initial={false}
-      animate={{ width: props.open ? 260 : 0 }}
+      animate={props.drawer ? { x: props.open ? 0 : '-105%', width: 'auto' } : { x: 0, width: props.open ? 260 : 0 }}
       transition={spring}
       aria-hidden={!props.open}
       inert={!props.open}
@@ -154,9 +157,9 @@ export default function Sidebar(props: {
             <WorkspaceButton label="Export chats" onClick={() => props.onPanel('export')}>
               <Download {...ICON} />
             </WorkspaceButton>
-            <WorkspaceButton label="Terminal (⌃`)" onClick={props.onTerminal} pressed={props.terminalOpen}>
+            {!MOBILE && <WorkspaceButton label="Terminal (⌃`)" onClick={props.onTerminal} pressed={props.terminalOpen}>
               <SquareTerminal {...ICON} />
-            </WorkspaceButton>
+            </WorkspaceButton>}
           </div>
           <div className="foot-row">
             <button className="conn-pill" onClick={() => props.onPanel('settings')} title={props.connection.detail}>

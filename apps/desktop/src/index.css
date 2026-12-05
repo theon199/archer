@@ -623,8 +623,9 @@
   /* Narrow window: brain on top, then the two lists stacked, one page scroll. */
   @media (max-width: 1000px) {
     .panel.memory-panel { height: auto; }
-    .brain { grid-template-columns: 1fr; }
-    .brain-center { order: -1; }
+    /* Stacked, the page scrolls: nothing may shrink below its content, or the centred brain spills over its neighbours. */
+    .brain { grid-template-columns: 1fr; flex: none; }
+    .brain-center { order: -1; align-content: start; }
     .brain-half { overflow: visible; padding-right: 0; }
     .brain-stage { max-width: 300px; }
   }
@@ -818,4 +819,91 @@
   .mode-card.full[aria-checked='true'] svg { color: var(--warn-text); }
   .mode-chip { cursor: default; }
   .mode-chip.full { color: var(--warn-text); border-color: rgb(245 158 11 / 0.45); }
+}
+
+/* ---------- phones, the iPhone Duo and touch screens ----------
+   Layout follows the window, never the device: the Duo's outer screen gets the narrow layout and the
+   unfolded inner screen the docked one, and either can change while the app runs. Each edge reads its
+   own safe-area inset, because they differ (Dynamic Island on one side in landscape, the home indicator
+   below) and change on rotation or folding. Unlayered, so these win over the component layer above. */
+html, body { overscroll-behavior: none; }
+/* --app-h follows the visible viewport, so the on-screen keyboard shrinks the app instead of covering the composer. */
+.app { height: var(--app-h, 100%); box-sizing: border-box; padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+.composer-dock { padding-bottom: max(18px, env(safe-area-inset-bottom)); }
+html.keyboard .composer-dock { padding-bottom: 10px; }
+/* Sheets stop at the keyboard too: the overlay is fixed to the viewport, not inside .app. */
+.overlay { bottom: auto; height: var(--app-h, 100%); padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+[data-platform='mobile'] .welcome { padding-top: 8vh; }
+/* The chat column's width formula counts from 100vw, so the side insets come off it too (landscape iPhone). */
+.chat { --chat-w: min(calc(100vw - 300px - env(safe-area-inset-left) - env(safe-area-inset-right)), max(760px, calc((100vw - 300px) * 0.75)), 1100px); }
+/* Short windows (a phone on its side): the welcome keeps only its heading so the composer never covers it. */
+@media (max-height: 520px) {
+  .welcome { padding-top: 12px; }
+  .welcome-mark, .welcome-kicker, .starters { display: none; }
+}
+
+/* No hover on touch: controls that appear on hover stay visible. */
+@media (hover: none) {
+  .msg-actions, .conv-delete { opacity: 1; }
+  /* iOS keeps :hover on the last tapped element; keep the resting colours instead. */
+  .btn.primary:hover:not(:disabled) { background: var(--accent); }
+  .icon-btn:hover:not(:disabled) { background: transparent; }
+  .msg-actions { margin-top: 2px; }
+}
+
+/* Fingers, not cursors: about 44pt targets. */
+@media (pointer: coarse) {
+  .icon-btn { width: 40px; height: 40px; }
+  .icon-btn.small, .msg-actions .icon-btn { width: 36px; height: 36px; }
+  .new-chat { height: 42px; }
+  .search input { height: 38px; }
+  .conv-title { height: 42px; font-size: 14.5px; }
+  .conv-delete { min-width: 34px; height: 34px; }
+  .btn { height: 40px; }
+  .small-btn { height: 34px; }
+  .picker { height: 34px; }
+  .rail-item { height: 40px; }
+  .send-btn { width: 38px; height: 38px; }
+  .kbd { display: none; }
+  /* iOS zooms the page into any field under 16px when it gets focus. */
+  input:not([type='checkbox']):not([type='range']), textarea, select, .composer textarea, .search input { font-size: 16px; }
+}
+
+@media (max-width: 699px) {
+  /* The sidebar slides over the chat as a drawer. */
+  .sidebar.drawer {
+    position: fixed; z-index: 45; top: 0; bottom: 0; left: 0; width: min(310px, 86vw);
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+    border-right: 1px solid var(--border-hairline); box-shadow: 24px 0 48px rgb(0 0 0 / 0.5);
+  }
+  .sidebar.drawer.closed { box-shadow: none; }
+  .sidebar.drawer .sidebar-inner { width: 100%; }
+  .drawer-scrim { position: fixed; inset: 0; z-index: 44; background: rgb(3 5 8 / 0.6); animation: fade 160ms ease-out; }
+  [data-platform] .sidebar-head { padding-left: 2px; }
+  [data-platform] .sidebar-toggle-float { left: 8px; }
+  [data-platform] .app.sidebar-collapsed .chat-head, .app.sidebar-collapsed .chat-head { padding-left: 56px; }
+  .sidebar-toggle-float { top: 3px; }
+
+  .chat { --chat-w: 100%; }
+  .thread { padding: 20px 14px 176px; gap: 18px; }
+  .chat.coding .thread { padding: 16px 12px 176px; }
+  .bubble { max-width: 88%; }
+  .ai-bubble { max-width: 100%; padding: 12px 14px; }
+  .composer-dock { padding-left: 10px; padding-right: 10px; }
+  .composer-meta { flex-wrap: wrap; }
+  .picker-label { max-width: 140px; }
+  .welcome h1 { font-size: 30px; }
+  .starters { padding: 0 8px; }
+
+  /* Modals become full-screen sheets. */
+  .overlay { padding: 0; align-items: stretch; }
+  .panel, .panel.wide, .panel.settings, .panel.memory-panel {
+    width: 100%; min-height: 100%; height: auto; border-radius: 0; border: 0;
+    padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom);
+  }
+  .panel.settings { height: 100%; grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .settings-rail { flex-direction: row; align-items: center; overflow-x: auto; padding: 8px; border-right: 0; border-bottom: 1px solid var(--border-hairline); }
+  .settings-rail h2 { display: none; }
+  .rail-item { flex: none; }
+  .panel-foot { flex-wrap: wrap; }
 }

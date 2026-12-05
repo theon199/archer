@@ -6,6 +6,8 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
+  // TAURI_ENV_PLATFORM tells the iOS build apart (see src/platform.ts).
+  envPrefix: ['VITE_', 'TAURI_ENV_'],
   build: { chunkSizeWarningLimit: 1500 }, // loaded from disk, size is not a concern
   server: { port: 1420, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
 })

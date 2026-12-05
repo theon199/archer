@@ -73,6 +73,19 @@ ARCHER_BASE_URL=http://<host>:8080/v1 ARCHER_MODEL=<model> cargo run -p archer-c
 
 For tool calling, the model server must have it enabled (for example SGLang's `--tool-call-parser`, or vLLM's `--enable-auto-tool-choice`).
 
+### iPhone and iPad
+
+A stripped-down iOS build shares the same code. It keeps chat, memory, notes, skills, schedules, web search and fetch, vision on attached photos, URL-based MCP servers and speech through an `/audio` endpoint. It leaves out what iOS cannot run: files and folders, the terminal and background processes, scripts, coding mode, the browser and desktop tools, screen capture, local whisper.cpp and Piper, the wake word and stdio MCP servers. The layout follows the window, so a narrow screen (a phone, the iPhone Duo folded) gets a sidebar drawer and full-screen sheets, and a wide one (the Duo unfolded, landscape, iPad) keeps the docked sidebar. The model server must be reachable from the phone, for example over Tailscale.
+
+Needs Xcode with the iOS platform, CocoaPods (`brew install cocoapods`) and `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`.
+
+```bash
+cd apps/desktop
+pnpm tauri ios dev                                   # run in a simulator with hot reload
+pnpm tauri ios build --debug --target aarch64-sim    # simulator build
+pnpm tauri ios build                                 # device build (set bundle > iOS > developmentTeam first)
+```
+
 ## Background
 
 - [Original architecture research](docs/system-architecture.md) and [V1/V2/V3 roadmap](archer%20v1%20deepresearchplan.md). Both describe the earlier FastAPI design; the desktop app replaced it.

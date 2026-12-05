@@ -3,6 +3,8 @@
 //! 127.0.0.1 under a random path, because WebKit will not load `file://` in a
 //! child webview. Preview pages never get Tauri IPC: they are a remote origin.
 //! The model drives it with `preview_open`, `preview_close` and `preview_read`.
+//! Mobile has one webview per window, so there the pane is refused.
+#![cfg_attr(mobile, allow(unused_imports, unused_variables, unused_mut, unreachable_code))]
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -164,6 +166,9 @@ async fn open(app: &AppHandle, target: &str, roots: Option<&[PathBuf]>) -> Resul
     let state = app.state::<PreviewState>();
     let mut loaded = state.loads.subscribe();
     loaded.mark_unchanged();
+    #[cfg(mobile)]
+    return Err(format!("the preview pane is only in the desktop app; open {url} in a browser instead"));
+    #[cfg(desktop)]
     if let Some(view) = app.get_webview(LABEL) {
         view.navigate(url.clone()).map_err(|e| e.to_string())?;
         let _ = view.show();
@@ -185,6 +190,7 @@ async fn open(app: &AppHandle, target: &str, roots: Option<&[PathBuf]>) -> Resul
 }
 
 fn close(app: &AppHandle) {
+    #[cfg(desktop)]
     if let Some(view) = app.get_webview(LABEL) {
         let _ = view.close();
     }
@@ -234,6 +240,7 @@ pub async fn preview_reload(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn preview_bounds(app: AppHandle, x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
     *app.state::<PreviewState>().bounds.lock().unwrap() = (x, y, width, height);
+    #[cfg(desktop)]
     if let Some(view) = app.get_webview(LABEL) {
         if width < 1.0 || height < 1.0 {
             let _ = view.hide();

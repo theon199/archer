@@ -329,7 +329,10 @@ pub(crate) async fn run_turn(
     if let Some(key) = config::load_secret(config::XAI_USER)? {
         tool_config.xai = Some((key, settings.x_search_model.clone()));
     }
-    tool_config.computer = Some(Arc::new(archer_core::tools::computer::NativeDriver));
+    #[cfg(desktop)]
+    {
+        tool_config.computer = Some(Arc::new(archer_core::tools::computer::NativeDriver));
+    }
     tool_config.computer_allowed = state.computer_allowed.clone();
     if interactive && !coding {
         // Only chats the owner started may delegate or schedule; subagents get neither.
@@ -621,17 +624,19 @@ pub async fn coding_status(app: AppHandle, folder: Option<String>) -> Result<Cod
 
 /// Accessibility and Screen Recording on macOS; `null` fields elsewhere.
 #[tauri::command]
-pub fn computer_permissions() -> archer_core::tools::computer::Permissions {
-    archer_core::tools::computer::permissions()
+pub fn computer_permissions() -> Value {
+    #[cfg(desktop)]
+    return serde_json::to_value(archer_core::tools::computer::permissions()).unwrap_or_default();
+    #[cfg(mobile)]
+    serde_json::json!({ "accessibility": null, "screen_recording": null })
 }
 
 /// Opens one of the macOS Privacy & Security panes: `accessibility`, `screen` or `microphone`.
 #[tauri::command]
 pub fn open_privacy_pane(pane: String) -> Result<(), String> {
-    use archer_core::tools::computer::{PANE_ACCESSIBILITY, PANE_SCREEN_RECORDING};
     let url = match pane.as_str() {
-        "accessibility" => PANE_ACCESSIBILITY,
-        "screen" => PANE_SCREEN_RECORDING,
+        "accessibility" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        "screen" => "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
         "microphone" => "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
         "files" => "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
         _ => return Err(format!("unknown pane `{pane}`")),

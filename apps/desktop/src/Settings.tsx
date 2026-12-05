@@ -5,6 +5,7 @@ import { type FormEvent, useEffect, useState } from 'react'
 import { Activity, Bot, Globe, Hand, HardDrive, Loader2, Mic, Palette, Plug, ScanEye, ShieldAlert, ShieldCheck, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import * as api from './api.ts'
 import Panel, { CloseButton } from './Panel.tsx'
+import { MOBILE } from './platform.ts'
 import { FONT_SIZES, type Prefs } from './prefs.ts'
 
 type McpServers = Record<string, { command: string; args?: string[]; env?: Record<string, string>; disabled?: boolean }>
@@ -366,7 +367,7 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
                     </button>
                   ))}
                 </div>
-                <small>Toggle it any time with ⌘B.</small>
+                <small>{MOBILE ? 'On a narrow screen the sidebar opens as a drawer from the button at the top left.' : 'Toggle it any time with ⌘B.'}</small>
               </div>
               <div className="field">
                 <span>Chat text size</span>
@@ -377,7 +378,7 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
                     </button>
                   ))}
                 </div>
-                <small>Applies right away. Appearance is saved on this computer, separate from the settings file.</small>
+                <small>Applies right away. Appearance is saved on this device, separate from the settings file.</small>
               </div>
               <div className="field">
                 <span>Tokens per second</span>
@@ -417,7 +418,8 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
 
           {tab === 'tools' && (
             <section className="fields">
-              <div className="field">
+              {/* Permission modes cover file edits and commands, which the iPhone app doesn't have. */}
+              {!MOBILE && <div className="field">
                 <span>When Archer changes things</span>
                 <div className="mode-cards" role="radiogroup" aria-label="Permission mode">
                   {PERMISSION_MODES.map(([id, title, body, Icon]) => (
@@ -439,9 +441,9 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
                   Blocked commands are refused and permanent deletes ask in every mode. Scheduled tasks keep their own
                   pre-approvals. Every action is logged in the Journal, and file edits can be rolled back per turn.
                 </small>
-              </div>
+              </div>}
 
-              <div className="field">
+              {!MOBILE && <div className="field">
                 <span>Your Mac</span>
                 {home && (
                   <div className="row flex-wrap">
@@ -470,7 +472,7 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
                     <small>macOS still guards Desktop, Documents, Downloads and iCloud. Add Archer there once so it is never blocked.</small>
                   </div>
                 )}
-              </div>
+              </div>}
 
               <div className="field">
                 <span>Tools</span>
@@ -482,6 +484,8 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
                 ))}
               </div>
 
+              {/* Folders, shell commands, desktop control and Docker are desktop-only. */}
+              {!MOBILE && (<>
               <FolderList
                 label="Approved folders"
                 empty="None yet. The model can only read files inside folders you add here."
@@ -578,6 +582,7 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
                   The default image is large (several GB, pulled on first use); smaller ones like rust:1, node:22 or python:3.12 work too.
                 </small>
               </label>
+              </>)}
             </section>
           )}
 
@@ -652,6 +657,7 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
                   />
                 </>
               )}
+              {!MOBILE && (<>
               <label className="field">
                 <span>Browser DevTools URL (optional)</span>
                 <input className="mono" value={cdpUrl} onChange={(e) => setCdpUrl(e.target.value)} placeholder="http://127.0.0.1:9222" spellCheck={false} />
@@ -664,6 +670,7 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
                 <span>Browser program (optional)</span>
                 <input className="mono" value={browserPath} onChange={(e) => setBrowserPath(e.target.value)} placeholder="Found automatically" spellCheck={false} />
               </label>
+              </>)}
             </section>
           )}
 
@@ -682,7 +689,7 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
 
           {tab === 'advanced' && (
             <section className="fields">
-              <HookList items={hooks} onChange={setHooks} events={initial.hook_events} />
+              {!MOBILE && <HookList items={hooks} onChange={setHooks} events={initial.hook_events} />}
               <label className="field">
                 <span>MCP servers</span>
                 <textarea
@@ -694,8 +701,8 @@ export default function Settings({ tab: firstTab, initial, prefs, onPrefs, onSav
                   rows={Math.min(14, Math.max(4, mcpText.split('\n').length + 1))}
                 />
                 <small>
-                  JSON in the usual <code>mcpServers</code> format. Each server runs as a local program with your user's permissions,
-                  so only add ones you trust. Values in <code>env</code> are stored in the settings file, not the keychain.
+                  JSON in the usual <code>mcpServers</code> format.{' '}
+                  {MOBILE ? 'Only servers reached by URL work on iPhone; local programs need the desktop app.' : "Each server runs as a local program with your user's permissions, so only add ones you trust."} Values in <code>env</code> are stored in the settings file, not the keychain.
                 </small>
                 <McpStatusList status={mcp} />
               </label>
@@ -1035,7 +1042,7 @@ function VoiceFields(props: {
     <div className="field voice-fields">
       <span>Voice</span>
       <small>
-        Off until set up. Run <code>make setup</code> for a guided walkthrough with model downloads, or fill these in.
+        {MOBILE ? 'Off until set up. On iPhone it uses an OpenAI-compatible speech endpoint.' : <>Off until set up. Run <code>make setup</code> for a guided walkthrough with model downloads, or fill these in.</>}
         {props.mac && (
           <>
             {' '}
@@ -1049,7 +1056,7 @@ function VoiceFields(props: {
         <span>Speech to text</span>
         <select className="folder-select" value={e.stt} onChange={(x) => set('stt', x.target.value as Extras['stt'])}>
           <option value="">Off</option>
-          <option value="local">Local (whisper.cpp)</option>
+          {!MOBILE && <option value="local">Local (whisper.cpp)</option>}
           <option value="api">OpenAI-compatible API</option>
         </select>
       </label>
@@ -1067,7 +1074,7 @@ function VoiceFields(props: {
         <span>Spoken replies</span>
         <select className="folder-select" value={e.tts} onChange={(x) => set('tts', x.target.value as Extras['tts'])}>
           <option value="">Off</option>
-          <option value="local">Local (Piper)</option>
+          {!MOBILE && <option value="local">Local (Piper)</option>}
           <option value="api">OpenAI-compatible API</option>
         </select>
       </label>
@@ -1108,11 +1115,11 @@ function VoiceFields(props: {
           Read replies aloud when I talk
         </label>
       )}
-      <label className="toggle">
+      {!MOBILE && <label className="toggle">
         <input type="checkbox" checked={e.wake_word} onChange={(x) => set('wake_word', x.target.checked)} />
         Wake word ("Hey Archer") opens voice mode
-      </label>
-      {e.wake_word && (
+      </label>}
+      {e.wake_word && !MOBILE && (
         <>
           <PathField
             label="openWakeWord model"

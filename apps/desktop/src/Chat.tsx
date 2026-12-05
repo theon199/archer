@@ -1,8 +1,9 @@
-import { ArrowUp, Box, Camera, Check, ChevronDown, ChevronRight, CircleSlash, Code, Copy, Folder, GitBranch, Info, Loader2, MessageSquare, RotateCcw, ShieldAlert, ShieldCheck, Square, UserRound, X } from 'lucide-react'
+import { ArrowUp, Box, Camera, Check, ImagePlus, ChevronDown, ChevronRight, CircleSlash, Code, Copy, Folder, GitBranch, Info, Loader2, MessageSquare, RotateCcw, ShieldAlert, ShieldCheck, Square, UserRound, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import * as api from './api.ts'
 import Markdown from './Markdown.tsx'
 import Panel from './Panel.tsx'
+import { MOBILE } from './platform.ts'
 import { ArcherMark } from './Sidebar.tsx'
 import VoiceButton from './VoiceButton.tsx'
 import { speakReply, voiceStatus } from './voice.ts'
@@ -838,16 +839,34 @@ export default function Chat(props: Props) {
             </span>
           )}
           <span className="spacer" />
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={capturing || busy}
-            onClick={(e) => void capture(e.shiftKey)}
-            title="Capture the screen and attach it. Shift-click to pick a window."
-            aria-label={capturing ? 'Capturing screen' : 'Capture screen'}
-          >
-            {capturing ? <Loader2 size={16} strokeWidth={1.5} className="animate-spin" /> : <Camera size={16} strokeWidth={1.5} />}
-          </button>
+          {/* iOS can't capture the screen; its picker offers Photos, the camera and Files instead. */}
+          {MOBILE ? (
+            <label className="icon-btn" title="Attach photos" aria-label="Attach photos" aria-disabled={busy}>
+              <ImagePlus size={16} strokeWidth={1.5} />
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                disabled={busy}
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  addImageFiles([...(e.target.files ?? [])])
+                  e.target.value = ''
+                }}
+              />
+            </label>
+          ) : (
+            <button
+              type="button"
+              className="icon-btn"
+              disabled={capturing || busy}
+              onClick={(e) => void capture(e.shiftKey)}
+              title="Capture the screen and attach it. Shift-click to pick a window."
+              aria-label={capturing ? 'Capturing screen' : 'Capture screen'}
+            >
+              {capturing ? <Loader2 size={16} strokeWidth={1.5} className="animate-spin" /> : <Camera size={16} strokeWidth={1.5} />}
+            </button>
+          )}
           {kind !== 'subagent' && (
             <VoiceButton onTranscript={(t) => void send(t)} busy={busy} armed={armed} onArmedHandled={() => setArmed(false)} />
           )}
@@ -869,7 +888,8 @@ export default function Chat(props: Props) {
         </div>
       </form>
       <div className="composer-meta">
-        {kind === 'chat' && (
+        {/* Coding mode and working folders need a desktop: no folders or shell on iOS. */}
+        {kind === 'chat' && !MOBILE && (
           <button
             type="button"
             className={`picker ${coding ? 'on' : ''}`}
@@ -882,7 +902,7 @@ export default function Chat(props: Props) {
             {coding ? 'Coding' : 'Chat'}
           </button>
         )}
-        <Picker icon={<Folder size={13} strokeWidth={1.5} aria-hidden />} label={folder ? folder.split(/[\\/]/).filter(Boolean).pop()! : 'No folder'} title={folder ?? 'No working folder'}>
+        {!MOBILE && <Picker icon={<Folder size={13} strokeWidth={1.5} aria-hidden />} label={folder ? folder.split(/[\\/]/).filter(Boolean).pop()! : 'No folder'} title={folder ?? 'No working folder'}>
           <select
             value={folder ?? ''}
             onChange={(e) => (e.target.value === ADD_FOLDER ? props.onAddFolder() : void changeFolder(e.target.value || null))}
@@ -897,7 +917,7 @@ export default function Chat(props: Props) {
             ))}
             <option value={ADD_FOLDER}>Add a folder in Settings…</option>
           </select>
-        </Picker>
+        </Picker>}
         {props.personas.length > 0 && (
           <Picker icon={<UserRound size={13} strokeWidth={1.5} aria-hidden />} label={persona ?? (props.defaultPersona || 'No persona')}>
             <select

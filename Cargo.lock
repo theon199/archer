@@ -73,6 +73,7 @@ dependencies = [
 name = "archer-core"
 version = "0.4.3"
 dependencies = [
+ "apple-native-keyring-store",
  "base64 0.22.1",
  "chrono",
  "enigo",
@@ -80,6 +81,7 @@ dependencies = [
  "futures-util",
  "html2text",
  "keyring",
+ "keyring-core",
  "regex",
  "reqwest",
  "rmcp",

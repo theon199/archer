@@ -420,7 +420,7 @@ impl Tool for DeletePath {
             } else {
                 self.guard.check_change("delete_path", "delete", &folder, &subject, &format!("{what}. It goes to the Trash."), false, &[]).await?;
                 let t = target.clone();
-                tokio::task::spawn_blocking(move || trash::delete(&t)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{path}: could not move to the Trash: {e}"))?;
+                tokio::task::spawn_blocking(move || move_to_trash(&t)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{path}: could not move to the Trash: {e}"))?;
                 Ok(format!("Moved {subject} to the Trash ({what})"))
             }
         }
@@ -780,4 +780,15 @@ mod tests {
         }
         std::fs::remove_dir_all(&base).unwrap();
     }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn move_to_trash(path: &Path) -> Result<(), String> {
+    trash::delete(path).map_err(|e| e.to_string())
+}
+
+// ponytail: iOS has no Trash; files there live in the app's own sandbox.
+#[cfg(target_os = "ios")]
+fn move_to_trash(_: &Path) -> Result<(), String> {
+    Err("there is no Trash on iOS; use permanent delete".into())
 }

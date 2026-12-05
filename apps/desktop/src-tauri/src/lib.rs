@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use archer_core::config::{self, Settings};
 use archer_core::llm::ChatClient;
 use archer_core::store::Store;
-use archer_core::tools::GROUPS;
+use archer_core::tools::available_groups;
 use archer_core::tools::terminal::ProcessManager;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, RunEvent};
@@ -34,7 +34,7 @@ struct SettingsView {
     /// One-click cloud endpoints: (id, name, base URL, suggested model).
     cloud_presets: &'static [(&'static str, &'static str, &'static str, &'static str)],
     /// Every tool group, for the toggles: (id, label).
-    tool_groups: &'static [(&'static str, &'static str)],
+    tool_groups: Vec<(&'static str, &'static str)>,
     notes_dir: PathBuf,
     /// Ids of fallback endpoints that have a key stored.
     fallback_keys: Vec<String>,
@@ -106,7 +106,7 @@ fn view(app: &AppHandle, settings: Settings) -> Result<SettingsView, String> {
         has_brave_key: config::load_secret(config::BRAVE_USER)?.is_some(),
         search_backend_list: archer_core::tools::search::BACKENDS,
         cloud_presets: config::CLOUD_PRESETS,
-        tool_groups: GROUPS,
+        tool_groups: available_groups(),
         notes_dir: notes_dir(app)?,
         fallback_keys,
         hook_events: archer_core::hooks::EVENTS,
@@ -177,12 +177,14 @@ async fn test_connection(input: SettingsInput) -> Result<ConnectionReport, Strin
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init());
+    // App Store builds update through the store.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build()).plugin(tauri_plugin_process::init());
+    builder
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;

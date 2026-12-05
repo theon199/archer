@@ -11,6 +11,7 @@ import CommandPalette from './CommandPalette.tsx'
 import Journal from './Journal.tsx'
 import Memory from './Memory.tsx'
 import Panel from './Panel.tsx'
+import { MOBILE, useNarrow } from './platform.ts'
 import { loadPrefs, savePrefs, type Prefs } from './prefs.ts'
 import PreviewPane from './PreviewPane.tsx'
 import Schedules from './Schedules.tsx'
@@ -36,6 +37,10 @@ export default function App() {
   const [palette, setPalette] = useState<null | 'root' | 'models'>(null)
   const [prefs, setPrefsState] = useState<Prefs>(loadPrefs)
   const [sidebarOpen, setSidebarOpen] = useState(prefs.sidebarOpen)
+  // A narrow window (a phone, the iPhone Duo folded) shows the sidebar as a drawer over the chat instead.
+  const narrow = useNarrow()
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const sidebarShown = narrow ? drawerOpen : sidebarOpen
   const [connection, setConnection] = useState<Connection>({ state: 'checking', detail: 'Checking the endpoint…' })
   const [pendingMemories, setPendingMemories] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -65,7 +70,11 @@ export default function App() {
     savePrefs(p)
   }
   useEffect(() => savePrefs(prefs), []) // applies the saved font size on start
-  const toggleSidebar = useCallback(() => setSidebarOpen((o) => !o), [])
+  const toggleSidebar = useCallback(() => (narrow ? setDrawerOpen : setSidebarOpen)((o) => !o), [narrow])
+  const showPanel = useCallback((p: PanelName | null) => {
+    setDrawerOpen(false)
+    setPanel(p)
+  }, [])
 
   // The connection pill: a /models round trip on start, after saving settings, and every minute.
   const checkConnection = useCallback(() => {
@@ -128,6 +137,7 @@ export default function App() {
       return { active: key, views: [...running, { key, id, cid: id, folder, busy: false }] }
     })
     setActiveId(id)
+    setDrawerOpen(false)
   }, [])
 
   // Stable per view, so a streaming chat's effect doesn't re-fire every frame.
@@ -203,9 +213,11 @@ export default function App() {
   const folders = settings ? [...new Set([...settings.approved_folders, ...settings.writable_folders])] : []
 
   return (
-    <div className={`app ${sidebarOpen ? '' : 'sidebar-collapsed'}`}>
+    <div className={`app ${sidebarShown ? '' : 'sidebar-collapsed'}`}>
+      {narrow && drawerOpen && <div className="drawer-scrim" onClick={() => setDrawerOpen(false)} aria-hidden />}
       <Sidebar
-        open={sidebarOpen}
+        open={sidebarShown}
+        drawer={narrow}
         onToggle={toggleSidebar}
         conversations={conversations}
         activeId={activeId}
@@ -217,7 +229,7 @@ export default function App() {
         onQuery={setQuery}
         hits={hits}
         pendingMemories={pendingMemories}
-        onPanel={setPanel}
+        onPanel={showPanel}
         terminalOpen={terminalOpen}
         onTerminal={() => setTerminalOpen((t) => !t)}
         connection={connection}
@@ -226,13 +238,13 @@ export default function App() {
       />
 
       <main className="main">
-        {!sidebarOpen && (
+        {!sidebarShown && (
           <div className="sidebar-toggle-float">
             <SidebarToggle open={false} onToggle={toggleSidebar} />
           </div>
         )}
         {error && <p className="status error banner">{error}</p>}
-        <UpdateBanner />
+        {!MOBILE && <UpdateBanner />}
         {settings &&
           tabs.views.map((v) => (
             <Chat
@@ -273,13 +285,13 @@ export default function App() {
             />
           ))}
         {/* Stays mounted once opened, so collapsing keeps hidden tabs and scrollback. */}
-        {terminalUsed && (
+        {terminalUsed && !MOBILE && (
           <div className="terminal-wrap" hidden={!terminalOpen}>
             <TerminalPane cwd={chatFolder} onCollapse={() => setTerminalOpen(false)} />
           </div>
         )}
       </main>
-      {previewUrl && <PreviewPane url={previewUrl} />}
+      {previewUrl && !MOBILE && <PreviewPane url={previewUrl} />}
 
       <AnimatePresence>
         {palette && (
@@ -288,7 +300,7 @@ export default function App() {
             startOnModels={palette === 'models'}
             onClose={closePalette}
             onNewChat={() => open(null)}
-            onPanel={setPanel}
+            onPanel={showPanel}
             onToggleSidebar={toggleSidebar}
             onToggleTerminal={() => setTerminalOpen((t) => !t)}
             conversations={conversations}

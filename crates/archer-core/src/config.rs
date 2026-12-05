@@ -373,8 +373,20 @@ pub fn store_endpoint_key(id: &str, key: &str) -> Result<(), String> {
     store_secret(&endpoint_key_user(id), key)
 }
 
+#[cfg(not(target_os = "ios"))]
 fn key_entry(user: &str) -> Result<keyring::Entry, String> {
     keyring::Entry::new(KEYRING_SERVICE, user).map_err(|e| format!("credential store unavailable: {e}"))
+}
+
+/// keyring's v1 wrapper refuses iOS, so there the app's own protected keychain is set up directly.
+#[cfg(target_os = "ios")]
+fn key_entry(user: &str) -> Result<keyring_core::Entry, String> {
+    static STORE: std::sync::Once = std::sync::Once::new();
+    STORE.call_once(|| match apple_native_keyring_store::protected::Store::new() {
+        Ok(store) => keyring_core::set_default_store(store),
+        Err(e) => eprintln!("keychain unavailable: {e}"),
+    });
+    keyring_core::Entry::new(KEYRING_SERVICE, user).map_err(|e| format!("credential store unavailable: {e}"))
 }
 
 /// Reads a keychain entry of the app's service by name (`tavily-api-key`, ...).
