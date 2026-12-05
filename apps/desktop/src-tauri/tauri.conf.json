@@ -39,7 +39,8 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "createUpdaterArtifacts": true
+    "createUpdaterArtifacts": true,
+    "iOS": { "developmentTeam": "43N9XMU2H5" }
   },
   "plugins": {
     "updater": {
