@@ -46,11 +46,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: apps/desktop
 
-      # TEMP DIAGNOSTIC: tee test output to an artifact — this job's logs never persist on ubuntu.
-      # pipefail explicitly, so a cargo test failure fails the step despite tee succeeding.
-      - run: |
-          set -o pipefail
-          cargo test --workspace 2>&1 | tee test-output.txt
+      # TEMP DIAGNOSTIC: capture test output as an artifact — this job's logs never persist on ubuntu.
+      # No tee pipe: a pipe can mask cargo's exit code, and Windows runners use PowerShell.
+      - run: cargo test --workspace > test-output.txt 2>&1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
