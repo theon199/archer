@@ -47,21 +47,21 @@ Archer V1 is a single-owner desktop app. The earlier FastAPI service and browser
 
 ## To verify with real services
 
-- [ ] Streaming chat and tool calling against the DGX model
+- [x] Streaming chat and tool calling against the DGX model (December 2026, against qwen4-35b-a3b on the DGX: streaming with reasoning and tok/s, Stop, Regenerate, `write_file` and `terminal` approval cards, file verified on disk)
 - [ ] Web search with a real Tavily key, Brave key or SearXNG instance (the keyless cascade ran live once: DuckDuckGo and Mojeek refused this machine, Bing answered)
-- [ ] `web_fetch` rendering a JavaScript-only page through the local browser in the running app
-- [ ] A real MCP server (for example `uvx mcp-server-time`)
+- [x] `web_fetch` rendering a JavaScript-only page through the local browser in the running app (quotes.toscrape.com/js/ rendered and returned all quotes)
+- [x] A real MCP server (`uvx mcp-server-time`: added in Settings, the model called it and answered the correct time)
 - [ ] Keychain storage on each platform
 - [ ] Terminal and process tools on Windows (`cmd /C` and `taskkill /T` are untested)
-- [ ] Terminal pane, preview pane and slash commands clicked through in the running app (the PTY, checkpoint, git and execute_code logic is covered by tests; the preview webview is not)
-- [ ] Subagents, a scheduled run and a fallback endpoint against the real DGX model (covered by mock-server tests; the new pages were checked rendering with mocked data, not clicked through with the real backend)
+- [x] Terminal pane, preview pane and slash commands clicked through in the running app (terminal typing, preview serving a local HTML file, `/diff`, `/clear`, `/model` all working)
+- [x] Subagents, a scheduled run and a fallback endpoint against the real DGX model (`delegate_task` child chat finished with the right answer; an every-minute schedule fired real runs; a fallback endpoint answered with the "Answered by …" notice when the main endpoint was pointed at a dead port)
 - [ ] OS notification for a finished scheduled run on each platform (unsigned dev builds may not show them on macOS)
 
-- [ ] Images and `vision_analyze` against a real vision model (for example Qwen2.5-VL on the DGX). Content parts are covered by unit and mock-server tests only; no real vision model has seen an image yet
-- [ ] A separate vision endpoint answering `vision_analyze` (mock-server tested only)
-- [ ] Browser tools driven by the real model in the running app. The CDP layer passed a manual run against a real Chrome on macOS (`cargo test -p archer-core --test browser -- --ignored`: open, read, type, password refusal, approved submit click, alert, screenshot, eval, journal); Chromium, Brave, Edge, Windows and Linux discovery are covered by unit tests only, and attaching by DevTools URL is untested
-- [ ] Screen capture from the app on each platform: the macOS `screencapture` command was run on its own, not from the packaged app (which needs Screen Recording permission); Windows and Linux capture are untested
-- [ ] Paste, drop and Capture clicked through in the running Tauri app (checked rendering in the Vite UI with mocked data only)
+- [x] Images against a real vision model: pasted images go to qwen4-35b-a3b on the DGX as content parts and it describes them correctly; the composer paste path and Capture button are verified in the running app
+- [ ] `vision_analyze` driven explicitly by the model, and a separate vision endpoint answering it (mock-server tested only)
+- [x] Browser tools driven by the real model in the running app on macOS Chrome (`browser_open`/`browser_read` returned the correct page title). Still open: Chromium, Brave, Edge, Windows and Linux discovery (unit tests only), and attaching by DevTools URL (untested)
+- [x] Screen capture from the app on macOS (the Capture button captured the screen and the model described it). Windows and Linux capture are untested
+- [x] Paste, drop and Capture clicked through in the running Tauri app (paste and Capture verified; a drop regression where Tauri intercepted file drops was found and fixed)
 
 Goal 5 features below were built and tested against mock servers and fakes only. None is a verified integration yet.
 
@@ -69,7 +69,7 @@ Goal 5 features below were built and tested against mock servers and fakes only.
 - [ ] Wake word triggers reliably and does not fire on normal speech (the Python listener has not run against a real model or microphone)
 - [ ] `x_search` against the real xAI API with a real key (request shape follows xAI's docs; mock-tested only)
 - [ ] One desktop-control task in a real app on macOS (enigo input, the AXSecureTextField check and the permission checks are untested on real hardware; Windows and Linux paths are untested)
-- [ ] One coding-mode task in a real project with commands running in Docker, then a rollback (Docker argument building is unit-tested; no container has been run from the app)
+- [ ] One coding-mode task with commands running in Docker (Docker argument building is unit-tested; no container has been run from the app — the Docker daemon was not running during the December 2026 pass). The rest of the loop is verified: a real coding-mode task ran host commands behind approval cards, wrote and ran a script, showed the Files changed checkpoint panel and rolled the turn back cleanly
 - [ ] Cloud presets answering as fallbacks with real keys
 - [ ] `make setup` run by the owner end to end with real keys and downloads (the walkthrough ran with every step skipped; key checks are mock-tested)
 
