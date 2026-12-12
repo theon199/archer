@@ -48,11 +48,13 @@ jobs:
 
       - run: cargo test --workspace
 
-      # ponytail: unsigned bundles; add signing/notarization secrets in the distribution phase.
+      # Unsigned bundles: without TAURI_SIGNING_PRIVATE_KEY the build errors once it reaches the
+      # updater tarball ("A public key has been found, but no private key"), so skip updater
+      # artifacts here. release.yml builds them with the real signing key.
       - uses: tauri-apps/tauri-action@v0
         with:
           projectPath: apps/desktop
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
       - uses: actions/upload-artifact@v4
         with:
