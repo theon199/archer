@@ -47,7 +47,10 @@ jobs:
         working-directory: apps/desktop
 
       # TEMP DIAGNOSTIC: tee test output to an artifact — this job's logs never persist on ubuntu.
-      - run: cargo test --workspace 2>&1 | tee test-output.txt
+      # pipefail explicitly, so a cargo test failure fails the step despite tee succeeding.
+      - run: |
+          set -o pipefail
+          cargo test --workspace 2>&1 | tee test-output.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
