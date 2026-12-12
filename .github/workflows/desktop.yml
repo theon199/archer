@@ -46,9 +46,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: apps/desktop
 
-      # TEMP DIAGNOSTIC: capture test output as an artifact — this job's logs never persist on ubuntu.
+      # Capture test output as an artifact — this job's logs never persist on ubuntu.
       # No tee pipe: a pipe can mask cargo's exit code, and Windows runners use PowerShell.
+      # Linux tests compile only the core crates: the full workspace pulls in webkitgtk/gtk sys
+      # crates for the desktop shell, and the runner dies mid-compile (no logs, no post-steps),
+      # which also keeps rust-cache empty and forces a from-scratch compile every run.
+      # The desktop crate's few tests still run on macOS and Windows.
       - run: cargo test --workspace > test-output.txt 2>&1
+        if: runner.os != 'Linux'
+      - run: cargo test -p archer-core -p archer-setup > test-output.txt 2>&1
+        if: runner.os == 'Linux'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
