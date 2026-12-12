@@ -46,7 +46,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: apps/desktop
 
-      - run: cargo test --workspace
+      # TEMP DIAGNOSTIC: tee test output to an artifact — this job's logs never persist on ubuntu.
+      - run: cargo test --workspace 2>&1 | tee test-output.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-output-${{ matrix.platform }}
+          path: test-output.txt
+          retention-days: 1
 
       # Unsigned bundles: without TAURI_SIGNING_PRIVATE_KEY the build errors once it reaches the
       # updater tarball ("A public key has been found, but no private key"), so skip updater
