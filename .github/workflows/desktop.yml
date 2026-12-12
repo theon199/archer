@@ -24,6 +24,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # GH ubuntu runners only have ~14GB free; a cold rust compile of this dependency tree
+      # (aws-lc-sys alone builds gigabytes of artifacts) exhausts it and the runner dies
+      # silently — no logs, no post-steps. Reclaim the preinstalled SDK images first.
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghcr /usr/local/share/powershell || true
+          df -h /
+
       - name: Linux system deps
         if: runner.os == 'Linux'
         run: |
@@ -52,10 +61,20 @@ jobs:
       # crates for the desktop shell, and the runner dies mid-compile (no logs, no post-steps),
       # which also keeps rust-cache empty and forces a from-scratch compile every run.
       # The desktop crate's few tests still run on macOS and Windows.
+      # Linux runs the two crates as separate steps so the step boundary shows how far the
+      # compile got if the runner dies, and skips debuginfo/incremental artifacts to fit disk.
       - run: cargo test --workspace > test-output.txt 2>&1
         if: runner.os != 'Linux'
-      - run: cargo test -p archer-core -p archer-setup > test-output.txt 2>&1
+      - run: cargo test -p archer-setup > test-output.txt 2>&1
         if: runner.os == 'Linux'
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+      - run: cargo test -p archer-core >> test-output.txt 2>&1
+        if: runner.os == 'Linux'
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
