@@ -106,5 +106,6 @@ jobs:
           path: |
             target/*/release/bundle/dmg/*.dmg
             target/release/bundle/nsis/*.exe
+            target/release/bundle/appimage/*.AppImage
             target/release/bundle/deb/*.deb
           if-no-files-found: error
