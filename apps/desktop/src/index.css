@@ -310,7 +310,9 @@
   /* ---------- floating pill composer ---------- */
   .composer-dock {
     position: absolute; z-index: 10; left: 0; right: 0; bottom: 0; padding: 0 20px 18px; pointer-events: none;
-    display: grid; justify-items: center; gap: 8px;
+    /* flex, not grid: a grid item wider than its track keeps its width (the percentage max-width never
+       resolves), so with the preview pane open the composer overflowed underneath it. */
+    display: flex; flex-direction: column; align-items: center; gap: 8px;
   }
   .composer-dock::before {
     content: ''; position: absolute; inset: -36px 0 0; z-index: -1;

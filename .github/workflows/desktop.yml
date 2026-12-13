@@ -24,6 +24,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # GH ubuntu runners only have ~14GB free; a cold rust compile of this dependency tree
+      # (aws-lc-sys alone builds gigabytes of artifacts) exhausts it and the runner dies
+      # silently — no logs, no post-steps. Reclaim the preinstalled SDK images first.
+      - name: Free disk space
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghcr /usr/local/share/powershell || true
+          df -h /
+
       - name: Linux system deps
         if: runner.os == 'Linux'
         run: |
@@ -46,20 +55,56 @@ jobs:
       - run: pnpm install --frozen-lockfile
         working-directory: apps/desktop
 
-      - run: cargo test --workspace
+      # Capture test output as an artifact — this job's logs never persist on ubuntu.
+      # No tee pipe: a pipe can mask cargo's exit code, and Windows runners use PowerShell.
+      # Linux tests compile only the core crates: the full workspace pulls in webkitgtk/gtk sys
+      # crates for the desktop shell, and the runner dies mid-compile (no logs, no post-steps),
+      # which also keeps rust-cache empty and forces a from-scratch compile every run.
+      # The desktop crate's few tests still run on macOS and Windows.
+      # Linux runs the two crates as separate steps so the step boundary shows how far the
+      # compile got if the runner dies, and skips debuginfo/incremental artifacts to fit disk.
+      - run: cargo test --workspace > test-output.txt 2>&1
+        if: runner.os != 'Linux'
+      - run: cargo test -p archer-setup > test-output.txt 2>&1
+        if: runner.os == 'Linux'
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+      - run: cargo test -p archer-core >> test-output.txt 2>&1
+        if: runner.os == 'Linux'
+        env:
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-output-${{ matrix.platform }}
+          path: test-output.txt
+          retention-days: 1
 
-      # ponytail: unsigned bundles; add signing/notarization secrets in the distribution phase.
+      # PRs validate cheaply — frontend type-check + a debug compile of the shell — instead of a
+      # full release-mode bundle on every platform. Pushes to main still build complete bundles.
+      - run: pnpm build
+        if: github.event_name == 'pull_request'
+        working-directory: apps/desktop
+      - run: cargo build -p archer-desktop
+        if: github.event_name == 'pull_request'
+
+      # Unsigned bundles: without TAURI_SIGNING_PRIVATE_KEY the build errors once it reaches the
+      # updater tarball ("A public key has been found, but no private key"), so skip updater
+      # artifacts here. release.yml builds them with the real signing key.
       - uses: tauri-apps/tauri-action@v0
+        if: github.event_name != 'pull_request'
         with:
           projectPath: apps/desktop
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: archer-${{ matrix.platform }}
           path: |
             target/*/release/bundle/dmg/*.dmg
-            target/release/bundle/msi/*.msi
             target/release/bundle/nsis/*.exe
             target/release/bundle/appimage/*.AppImage
             target/release/bundle/deb/*.deb
