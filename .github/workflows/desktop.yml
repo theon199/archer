@@ -82,21 +82,29 @@ jobs:
           path: test-output.txt
           retention-days: 1
 
+      # PRs validate cheaply — frontend type-check + a debug compile of the shell — instead of a
+      # full release-mode bundle on every platform. Pushes to main still build complete bundles.
+      - run: pnpm build
+        if: github.event_name == 'pull_request'
+        working-directory: apps/desktop
+      - run: cargo build -p archer-desktop
+        if: github.event_name == 'pull_request'
+
       # Unsigned bundles: without TAURI_SIGNING_PRIVATE_KEY the build errors once it reaches the
       # updater tarball ("A public key has been found, but no private key"), so skip updater
       # artifacts here. release.yml builds them with the real signing key.
       - uses: tauri-apps/tauri-action@v0
+        if: github.event_name != 'pull_request'
         with:
           projectPath: apps/desktop
           args: ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
           name: archer-${{ matrix.platform }}
           path: |
             target/*/release/bundle/dmg/*.dmg
-            target/release/bundle/msi/*.msi
             target/release/bundle/nsis/*.exe
-            target/release/bundle/appimage/*.AppImage
             target/release/bundle/deb/*.deb
           if-no-files-found: error
