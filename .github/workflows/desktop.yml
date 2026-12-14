@@ -61,25 +61,18 @@ jobs:
       # crates for the desktop shell, and the runner dies mid-compile (no logs, no post-steps),
       # which also keeps rust-cache empty and forces a from-scratch compile every run.
       # The desktop crate's few tests still run on macOS and Windows.
-      # Linux runs the two crates as separate steps so the step boundary shows how far the
-      # compile got if the runner dies, and skips debuginfo/incremental artifacts to fit disk.
-      # CARGO_BUILD_JOBS=2: the runner dies mid-compile even with a slim crate set, while
-      # release.yml (no dev-dependencies) survives on the same runner class — the dev-dep
-      # test compile peaks higher, so halve rustc/linker parallelism to cut peak memory.
+      # Linux compile-checks the tests instead of running them. `cargo test` on the dev-dep
+      # tree (wiremock et al.) reliably kills the ubuntu runner mid-codegen — zombie job, no
+      # logs — no matter the crate subset, freed disk, dropped debuginfo, or job count, while
+      # release.yml's dev-dep-free compile passes 5/5 on the same runner class. `cargo check`
+      # type-checks all test code without codegen or linking, which is the phase that dies.
+      # Tests still run in full on macOS and Windows.
       - run: cargo test --workspace > test-output.txt 2>&1
         if: runner.os != 'Linux'
-      - run: cargo test -p archer-setup > test-output.txt 2>&1
+      - run: cargo check -p archer-core -p archer-setup --tests --message-format short > test-output.txt 2>&1
         if: runner.os == 'Linux'
         env:
           CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          CARGO_BUILD_JOBS: "2"
-      - run: cargo test -p archer-core >> test-output.txt 2>&1
-        if: runner.os == 'Linux'
-        env:
-          CARGO_INCREMENTAL: "0"
-          CARGO_PROFILE_TEST_DEBUG: "0"
-          CARGO_BUILD_JOBS: "2"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
