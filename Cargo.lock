@@ -71,7 +71,7 @@ dependencies = [
 
 [[package]]
 name = "archer-core"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "apple-native-keyring-store",
  "base64 0.22.1",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "archer-desktop"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "archer-core",
  "base64 0.22.1",
@@ -118,7 +118,7 @@ dependencies = [
 
 [[package]]
 name = "archer-setup"
-version = "0.4.3"
+version = "0.5.0"
 dependencies = [
  "archer-core",
  "dirs",
