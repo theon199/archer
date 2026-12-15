@@ -16,3 +16,10 @@ pub mod skills;
 pub mod store;
 pub mod subagents;
 pub mod tools;
+
+pub mod embedding;
+pub mod learning;
+pub mod recall;
+pub mod memory_runtime;
+pub mod consolidation;
+pub mod retention;

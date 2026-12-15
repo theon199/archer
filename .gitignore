@@ -83,3 +83,5 @@ docs/overnight-handoff.md
 # Rust
 /target/
 *.tsbuildinfo
+
+/apps/desktop/src-tauri/embeddings/

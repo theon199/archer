@@ -339,3 +339,10 @@ export function describeCall(call: ToolCall): { label: string; subject: string }
   const [server, tool] = call.function.name.split('__')
   return tool ? { label: tool.replaceAll('_', ' '), subject: `${server} MCP` } : { label: call.function.name, subject: '' }
 }
+
+export type MemoryUse = { message_id: number; memory_id: number; content: string; reason: string }
+export const temporaryMemory = (conversationId: number) => invoke<boolean>('temporary_memory', { conversationId })
+export const setTemporaryMemory = (conversationId: number, temporary: boolean) =>
+  invoke<void>('set_temporary_memory', { conversationId, temporary })
+export const learningReceipts = (conversationId: number) => invoke<Record<number, string>>('learning_receipts', { conversationId })
+export const memoriesUsed = (conversationId: number) => invoke<MemoryUse[]>('memories_used', { conversationId })

@@ -1,5 +1,7 @@
-import { ArrowUp, Box, Camera, Check, ImagePlus, ChevronDown, ChevronRight, CircleSlash, Code, Copy, Folder, GitBranch, Info, Loader2, MessageSquare, RotateCcw, ShieldAlert, ShieldCheck, Square, UserRound, X } from 'lucide-react'
+import { Brain, ArrowUp, Box, Camera, Check, ImagePlus, ChevronDown, ChevronRight, CircleSlash, Code, Copy, Folder, GitBranch, Info, Loader2, MessageSquare, RotateCcw, ShieldAlert, ShieldCheck, Square, UserRound, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { listen } from '@tauri-apps/api/event'
+import './recall.css'
 import * as api from './api.ts'
 import Markdown from './Markdown.tsx'
 import Panel from './Panel.tsx'
@@ -161,6 +163,67 @@ export default function Chat(props: Props) {
   // The message being answered came from the mic, so the reply is spoken.
   const voiceTurn = useRef(false)
   const { onCodingChange, wakeCount, active, onBusyChange } = props
+  // A draft gets an id during its first send. Only hydrate chats opened with an id.
+  const openedId = useRef(initialId).current
+  const [temporary, setTemporary] = useState<boolean | null>(initialId === null ? false : null)
+  const [savingMemory, setSavingMemory] = useState(initialId !== null && kind === 'chat')
+  const [preparing, setPreparing] = useState(false)
+  const [usage, setUsage] = useState<api.MemoryUse[]>([])
+  const [receipts, setReceipts] = useState<Record<number, string>>({})
+  useEffect(() => {
+    if (openedId === null || kind !== 'chat') {
+      setSavingMemory(false)
+      return
+    }
+    let live = true
+    api.temporaryMemory(openedId).then(
+      (value) => { if (live) setTemporary(value) },
+      (e) => { if (live) setError(String(e)) },
+    ).finally(() => { if (live) setSavingMemory(false) })
+    return () => { live = false }
+  }, [openedId, kind])
+  useEffect(() => {
+    if (!active || conversationId === null || requestId !== null) return
+    let generation = 0
+    const refresh = () => {
+      const current = ++generation
+      api.memoriesUsed(conversationId).then(
+        (rows) => { if (generation === current) setUsage(rows) },
+        () => { if (generation === current) setUsage([]) },
+      )
+      api.learningReceipts(conversationId).then(
+        (rows) => { if (generation === current) setReceipts(rows) },
+        () => { if (generation === current) setReceipts({}) },
+      )
+    }
+    const stop = listen('memory-updated', refresh).catch(() => undefined)
+    refresh()
+    return () => { generation++; void stop.then((off) => off?.()) }
+  }, [conversationId, requestId, active, temporary])
+  const usedByMessage = useMemo(() => {
+    const grouped = new Map<number, api.MemoryUse[]>()
+    for (const row of usage) {
+      const group = grouped.get(row.message_id) ?? []
+      group.push(row)
+      grouped.set(row.message_id, group)
+    }
+    return grouped
+  }, [usage])
+
+  async function toggleTemporary() {
+    const next = !temporary
+    setSavingMemory(true)
+    try {
+      if (conversationId !== null) await api.setTemporaryMemory(conversationId, next)
+      setTemporary(next)
+      setNotice(next ? 'Long-term memory is off for this chat. Chat history is still saved.' : 'Long-term memory is on for this chat.')
+    } catch (e) {
+      setError(String(e))
+    } finally {
+      setSavingMemory(false)
+    }
+  }
+
   const activeRef = useRef(active)
   activeRef.current = active
   useEffect(() => {
@@ -459,7 +522,8 @@ export default function Chat(props: Props) {
 
   async function send(spoken?: string) {
     const text = (spoken ?? draft).trim()
-    if ((!text && images.length === 0) || requestId || selfRunning) return
+    if ((!text && images.length === 0) || requestId || selfRunning || savingMemory || preparing) return
+    if (kind === 'chat' && temporary === null) return setError('Set the memory switch before sending.')
     voiceTurn.current = spoken !== undefined
     setError(null)
     setNotice(null)
@@ -490,6 +554,7 @@ export default function Chat(props: Props) {
       return
     }
     try {
+      setPreparing(true)
       const sent = await api.sendMessage(conversationId, text, folder, images)
       setDraft('')
       setImages([])
@@ -497,17 +562,29 @@ export default function Chat(props: Props) {
       if (conversationId === null) {
         setConversationId(sent.conversation.id)
         onCreated(sent.conversation)
+        // sendMessage only persists the owner turn. Set privacy before the first model call.
+        if (temporary) {
+          try {
+            await api.setTemporaryMemory(sent.conversation.id, true)
+          } catch (e) {
+            setTemporary(null)
+            throw new Error(`Memory could not be turned off. No request sent. Retry the memory switch. ${e}`)
+          }
+        }
         if (persona !== null) await api.setPersona(sent.conversation.id, persona)
         if (coding) await api.setMode(sent.conversation.id, 'coding', extraGroups)
       }
+      setPreparing(false)
       await runTurn(sent.conversation.id, false)
     } catch (e) {
       setError(String(e))
+    } finally {
+      setPreparing(false)
     }
   }
 
   function regenerate() {
-    if (conversationId === null || requestId) return
+    if (conversationId === null || requestId || (kind === 'chat' && temporary === null)) return
     // Mirror the backend: drop everything after the last user message.
     setMessages((m) => {
       const lastUser = m.findLastIndex((x) => x.role === 'user')
@@ -541,7 +618,7 @@ export default function Chat(props: Props) {
     }
   }
 
-  const busy = requestId !== null || selfRunning
+  const busy = requestId !== null || selfRunning || preparing || savingMemory
   useEffect(() => onBusyChange(busy), [busy, onBusyChange])
   const last = messages.at(-1)
   const streamingText = last && isPending(last) && last.role === 'assistant' && (last.content || last.reasoning)
@@ -570,6 +647,29 @@ export default function Chat(props: Props) {
       )
     }
     const next = messages[i + 1]
+    if (userId !== null && (!next || next.role === 'user') && m.role === 'assistant' && !(busy && !next)) {
+      const receipt = receipts[userId]
+      if (receipt && temporary === false) {
+        thread.push(
+          <div className="memory-receipt" key={`learning-${userId}`} role="status">
+            <Brain size={13} aria-hidden="true" />{receipt.split(',').join(' · ')}
+          </div>,
+        )
+      }
+      const used = usedByMessage.get(userId)
+      if (used?.length) {
+        thread.push(
+          <details key={`recall-${userId}`} className="recall-details">
+            <summary>Memories used · {used.length}</summary>
+            <ul>
+              {used.map((item) => (
+                <li key={item.memory_id}>{item.content}<small>{item.reason}</small></li>
+              ))}
+            </ul>
+          </details>,
+        )
+      }
+    }
     if (!coding && userId !== null && (!next || next.role === 'user') && !(busy && !next)) {
       for (const t of turnsByUser.get(userId) ?? []) {
         thread.push(<FilesChanged key={t.id} turn={t} busy={busy} onRollback={() => void rollback(t.id)} />)
@@ -888,6 +988,19 @@ export default function Chat(props: Props) {
         </div>
       </form>
       <div className="composer-meta">
+        {kind === 'chat' && (
+          <button
+            type="button"
+            className={`picker recall-switch ${temporary ? 'on' : ''}`}
+            aria-pressed={temporary ?? undefined}
+            disabled={busy}
+            onClick={() => void toggleTemporary()}
+            title="Turn off long-term memory for this chat. Chat history is still saved."
+          >
+            <Brain size={13} strokeWidth={1.5} aria-hidden />
+            {temporary === null ? 'Memory unknown' : temporary ? 'Memory off' : 'Memory on'}
+          </button>
+        )}
         {/* Coding mode and working folders need a desktop: no folders or shell on iOS. */}
         {kind === 'chat' && !MOBILE && (
           <button

@@ -1,6 +1,7 @@
 mod background;
 mod chat;
 mod mcp;
+mod memory;
 mod pane;
 mod preview;
 mod voice;
@@ -204,6 +205,7 @@ pub fn run() {
                 activity: Default::default(),
                 computer_allowed: Default::default(),
             });
+            memory::start(app.handle().clone(), store.clone());
             let runner = Arc::new(background::DesktopRunner { app: app.handle().clone() });
             app.manage(archer_core::subagents::Subagents::new(store, runner));
             background::start_scheduler(app.handle().clone());
@@ -229,6 +231,21 @@ pub fn run() {
             chat::generate,
             chat::stop_generation,
             chat::list_memories,
+            memory::save_fact,
+            memory::memory_history,
+            memory::memory_source,
+            memory::merge_memories,
+            memory::memory_badge,
+            memory::learning_status,
+            memory::consolidate_now,
+            memory::rate_memory,
+            memory::memory_preferences,
+            memory::set_memory_preferences,
+            memory::temporary_memory,
+            memory::set_temporary_memory,
+            memory::memories_used,
+            memory::learning_receipts,
+            memory::import_memories,
             chat::add_memory,
             chat::update_memory,
             chat::delete_memory,

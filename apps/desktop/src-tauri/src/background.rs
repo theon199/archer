@@ -158,7 +158,7 @@ pub fn start_dreamer(app: AppHandle) {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(600)).await;
             let due = dream::due_now(&app.state::<ChatState>().store.lock().unwrap());
-            if due {
+            if due && app.state::<ChatState>().active.lock().unwrap().is_empty() {
                 // ponytail: a failed dream waits for the next night; the error is only visible via Dream now.
                 let _ = dream_once(&app).await;
             }
@@ -167,6 +167,7 @@ pub fn start_dreamer(app: AppHandle) {
 }
 
 async fn dream_once(app: &AppHandle) -> Result<usize, String> {
+    let _permit = crate::memory::LEARN.acquire().await.map_err(|e| e.to_string())?;
     let settings = load_settings(app)?;
     if settings.model.is_empty() {
         return Err("Choose a model in Settings first.".into());

@@ -42,7 +42,7 @@ pub const GROUPS: &[(&str, &str)] = &[
     ("terminal", "Run commands and scripts, read the terminal pane and use the preview pane (you approve each command)"),
     ("notes", "Create and search notes"),
     ("web", "Search the web and fetch public pages"),
-    ("memory", "Suggest memories (you approve each one)"),
+    ("memory", "Learn from your messages and search saved memories"),
     ("history", "Search past chats"),
     ("mcp", "Use tools from MCP servers"),
     ("browser", "Drive a local Chrome, Chromium, Brave or Edge (you approve submit or purchase clicks and scripts)"),
@@ -175,7 +175,9 @@ impl Registry {
             mode: config.permission_mode,
         });
         if let Some(dir) = &config.skills_dir {
-            tools.push(Box::new(crate::skills::SkillView { dir: dir.clone(), disabled: config.disabled_skills.clone() }));
+            if !crate::skills::index(dir, &config.disabled_skills).is_empty() {
+                tools.push(Box::new(crate::skills::SkillView { dir: dir.clone(), disabled: config.disabled_skills.clone() }));
+            }
             if config.host.is_some() {
                 tools.push(Box::new(crate::skills::SkillManage { dir: dir.clone(), guard: guard.clone() }));
             }

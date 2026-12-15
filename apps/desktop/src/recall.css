@@ -1,0 +1,22 @@
+.recall-details {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  margin: 4px 0 14px;
+}
+.recall-details summary { cursor: pointer; width: fit-content; }
+.recall-details summary:hover, .recall-details[open] summary { color: var(--sky); }
+.recall-details ul { border-left: 1px solid var(--border-bright); padding-left: 14px; }
+.recall-details li { margin: 8px 0; color: var(--text-primary); }
+.recall-details small { display: block; font-size: 11px; color: var(--text-secondary); }
+.recall-switch { flex-shrink: 0; }
+.memory-receipt {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 10px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.memory-receipt svg { color: var(--sky); }

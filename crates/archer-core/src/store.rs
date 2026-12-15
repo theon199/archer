@@ -140,8 +140,10 @@ impl StoredMessage {
     }
 }
 
-/// Each entry upgrades the schema by one version (`PRAGMA user_version`).
-/// Append only; never edit a shipped step.
+pub(crate) mod memory;
+pub use memory::*;
+
+/// Append only. Each step advances PRAGMA user_version.
 const MIGRATIONS: &[&str] = &[
     // 1: initial schema
     "CREATE TABLE conversations (
@@ -243,6 +245,12 @@ const MIGRATIONS: &[&str] = &[
          created_at INTEGER NOT NULL
      );
      CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    // 9: scoped, versioned memory and rebuildable retrieval indexes.
+    include_str!("store/memory.sql"),
+    // 10: message-level memory controls and usage explanations.
+    include_str!("memory_runtime.sql"),
+    // 11: resumable learning and explicit usefulness feedback.
+    include_str!("consolidation.sql"),
 ];
 
 #[derive(Debug, Clone, Copy, Serialize, serde::Deserialize, PartialEq, Eq)]
@@ -250,14 +258,6 @@ const MIGRATIONS: &[&str] = &[
 pub enum MemoryStatus {
     Pending,
     Active,
-}
-
-#[derive(Debug, Clone, Serialize, PartialEq)]
-pub struct Memory {
-    pub id: i64,
-    pub content: String,
-    pub status: MemoryStatus,
-    pub created_at: i64,
 }
 
 /// Something the left brain dreamt up. `kind` is idea, interest or guess;
@@ -315,7 +315,7 @@ pub struct JournalEntry {
 }
 
 pub struct Store {
-    db: Connection,
+    pub(crate) db: Connection,
 }
 
 impl Store {
@@ -334,10 +334,18 @@ impl Store {
         if version == 0 && db.query_row("SELECT count(*) FROM sqlite_master WHERE name = 'messages'", [], |r| r.get::<_, i64>(0))? > 0 {
             version = 1;
         }
-        for (i, step) in MIGRATIONS.iter().enumerate().skip(version) {
+        if (1..MIGRATIONS.len()).contains(&version) {
+            memory::backup(&db)?;
+        }
+        if version < MIGRATIONS.len() {
             let tx = db.transaction()?;
-            tx.execute_batch(step)?;
-            tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+            for (i, step) in MIGRATIONS.iter().enumerate().skip(version) {
+                tx.execute_batch(step)?;
+                if i + 1 == 9 {
+                    memory::backfill(&tx)?;
+                }
+                tx.pragma_update(None, "user_version", (i + 1) as i64)?;
+            }
             tx.commit()?;
         }
         Ok(Self { db })
@@ -537,46 +545,14 @@ impl Store {
 }
 
 impl Store {
-    pub fn memories(&self) -> Result<Vec<Memory>> {
-        let mut q = self.db.prepare("SELECT id, content, status, created_at FROM memories ORDER BY status DESC, id DESC")?;
-        q.query_map([], |r| {
-            let status = if r.get::<_, String>(2)? == "active" { MemoryStatus::Active } else { MemoryStatus::Pending };
-            Ok(Memory { id: r.get(0)?, content: r.get(1)?, status, created_at: r.get(3)? })
-        })?
-        .collect()
-    }
-
-    pub fn active_memories(&self) -> Result<Vec<String>> {
-        let mut q = self.db.prepare("SELECT content FROM memories WHERE status = 'active' ORDER BY id")?;
-        q.query_map([], |r| r.get(0))?.collect()
-    }
-
-    pub fn add_memory(&self, content: &str, status: MemoryStatus) -> Result<Memory> {
-        let now = now();
-        self.db.execute(
-            "INSERT INTO memories (content, status, created_at) VALUES (?1, ?2, ?3)",
-            params![content, status_name(status), now],
-        )?;
-        Ok(Memory { id: self.db.last_insert_rowid(), content: content.into(), status, created_at: now })
-    }
-
-    /// Edit text and/or approve. Returns false if the memory no longer exists.
-    pub fn update_memory(&self, id: i64, content: &str, status: MemoryStatus) -> Result<bool> {
-        let n = self.db.execute(
-            "UPDATE memories SET content = ?2, status = ?3 WHERE id = ?1",
-            params![id, content, status_name(status)],
-        )?;
-        Ok(n > 0)
-    }
-
-    pub fn delete_memory(&self, id: i64) -> Result<()> {
-        self.db.execute("DELETE FROM memories WHERE id = ?1", [id]).map(drop)
-    }
-
-    /// Active memories saved after `since` (epoch ms).
+    /// Newly confirmed personal memories eligible for Dreams (epoch ms).
     pub fn memories_since(&self, since: i64) -> Result<usize> {
         self.db
-            .query_row("SELECT count(*) FROM memories WHERE status = 'active' AND created_at > ?1", [since], |r| r.get::<_, i64>(0))
+            .query_row(
+                "SELECT count(*) FROM memories WHERE status='active' AND scope IS NULL AND superseded_by IS NULL AND confirmed_at>?1",
+                [since],
+                |r| r.get::<_, i64>(0),
+            )
             .map(|n| n as usize)
     }
 
@@ -601,7 +577,7 @@ impl Store {
             .optional()?;
         if status == "confirmed" {
             let Some(content) = content else { return Ok(false) }; // only guesses can be confirmed
-            tx.execute("INSERT INTO memories (content, status, created_at) VALUES (?1, 'active', ?2)", params![content, now()])?;
+            memory::save(&tx, &MemoryDraft { content, ..Default::default() }, MemoryStatus::Active)?;
         }
         let n = tx.execute("UPDATE dreams SET status = ?2 WHERE id = ?1", params![id, status])?;
         tx.commit()?;
